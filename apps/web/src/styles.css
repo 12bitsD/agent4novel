@@ -190,6 +190,7 @@ p,pre,blockquote{overflow-wrap:anywhere}
 .prose-page .setting-review-header h2{font-size:28px;line-height:1.4;letter-spacing:-.02em;margin:8px 0;font-weight:600}
 .prose-header-actions{display:flex;align-items:flex-start;justify-content:flex-end;flex-wrap:wrap;gap:8px;padding-top:4px}
 .prose-header-actions .btn{font-size:14px;padding:8px 14px}
+.prose-next-action{display:inline-flex;flex-wrap:wrap;gap:8px}
 .prose-meta{margin:0;font-size:13px;color:var(--ink-2);line-height:1.6}
 .prose-action-hint{flex-basis:100%;max-width:25em;font-size:12px;line-height:1.6;color:var(--ink-2);margin:0}
 .prose-reading{font:400 var(--prose-size)/var(--prose-leading) var(--font-reading);letter-spacing:.01em;font-kerning:normal;text-align:left;max-width:var(--reading-width);margin-inline:auto;color:var(--reading-ink)}
@@ -230,7 +231,8 @@ p,pre,blockquote{overflow-wrap:anywhere}
 .config-skills{margin:16px 0;padding:12px;border:1px solid var(--line)}
 .config-skill-option{display:flex;gap:8px;align-items:flex-start;margin:8px 0;overflow-wrap:anywhere}
 .config-disclosure{border-top:1px solid var(--line);padding:16px 0}
-summary{cursor:pointer;font-size:13px;color:var(--ink)}
+summary{cursor:pointer;font-size:13px;color:var(--ink);list-style:none}
+summary::-webkit-details-marker{display:none}
 .config-disclosure[open]>summary{margin-bottom:20px}
 .config-disclosure[open]>:not(summary),#author-config-content:not([hidden]){opacity:1;transition:opacity var(--dur-base) var(--ease-out)}
 @starting-style{.config-disclosure[open]>:not(summary),#author-config-content:not([hidden]),.reference-body:not(:empty){opacity:0}}

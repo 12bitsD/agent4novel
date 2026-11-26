@@ -21,7 +21,7 @@ import AuthorConfigPanel from './AuthorConfigPanel.js'
 import WorkShell from '../WorkShell.js'
 import GenerationStatus from '../GenerationStatus.js'
 import ObservabilityPanel from '../ObservabilityPanel.js'
-import { explainFailure } from '../stability.js'
+import { explainFailure, summarizeTelemetry } from '../stability.js'
 import { useOptionalServiceStatus } from '../ServiceStatus.js'
 
 // Workspace 只渲染 server 读模型(workflowState/allowedActions 来自 GET /works/:id 同快照),
@@ -531,7 +531,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
         </button>
       )}
       {state === 'generating' && (
-        <GenerationStatus label={stepLabel} startedAt={generationStartedAt} />
+        <GenerationStatus label={stepLabel} startedAt={generationStartedAt} previous={summarizeTelemetry(recentTelemetry)} />
       )}
 
       {showPoster && creativeArtifact && (
@@ -573,8 +573,8 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       {showProse && prose && <ProseReview title={beat?.baseline.content.title ?? chapterLabel(chapter)} state={prose} onAction={proseAction}
         contextLabel={starting || generating ? '正在生成' : isCurrentChapter ? '当前创作' : '历史阅读'}
         primaryAction={(actions.includes('start-next-chapter') || startUncertain || actions.includes('regenerate-chapter') || actions.includes('regenerate-chapter-prose')) && <div className="prose-next-action">
-          {actions.includes('regenerate-chapter') && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
-          {actions.includes('regenerate-chapter-prose') && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
+          {actions.includes('regenerate-chapter') && <button type="button" className={btnSecondaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
+          {actions.includes('regenerate-chapter-prose') && <button type="button" className={btnSecondaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
           {(actions.includes('start-next-chapter') || startUncertain) && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose) || badExampleGuard.dirty || configGuard.dirty || configGuard.locked} onClick={() => void beginNextChapter()}>
             {starting ? '正在生成下一章章纲…' : startUncertain ? '重试开始下一章' : '开始下一章'}
           </button>}
