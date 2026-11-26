@@ -4,8 +4,16 @@
   "private": true,
   "type": "module",
   "files": [
-    "dist"
+    "dist",
+    "api.d.ts"
   ],
+  "exports": {
+    ".": "./dist/start.js",
+    "./api": {
+      "types": "./dist/api/api.d.ts",
+      "default": "./dist/api/api.d.ts"
+    }
+  },
   "scripts": {
     "dev": "tsx watch src/index.ts",
     "build": "node scripts/build.mjs",
@@ -20,7 +28,7 @@
     "@hono/node-server": "^1.13.0",
     "ai": "^7.0.79",
     "better-sqlite3": "13.0.3",
-    "hono": "^4.6.0",
+    "hono": "4.13.3",
     "yaml": "2.9.1"
   },
   "devDependencies": {

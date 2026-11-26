@@ -11,6 +11,7 @@
   },
   "dependencies": {
     "@agent4novel/contracts": "workspace:*",
+    "hono": "4.13.3",
     "mammoth": "^1.12.1",
     "mdast-util-from-markdown": "^2.0.3",
     "pdfjs-dist": "^6.2.108",
@@ -18,6 +19,7 @@
     "react-dom": "^19.0.0"
   },
   "devDependencies": {
+    "@agent4novel/server": "workspace:*",
     "@types/react": "^19.0.0",
     "@types/react-dom": "^19.0.0",
     "@vitejs/plugin-react": "^4.3.4",

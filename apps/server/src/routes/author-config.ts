@@ -1,11 +1,12 @@
 import { Hono } from 'hono'
 import type { Context } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
-import { agentFileSchema, agentFileReadSchema, authorConfigReceiptSchema, authorConfigViewSchema } from '@agent4novel/contracts'
+import { agentFileSchema, agentFileReadSchema, agentFileUploadSchema, authorConfigReceiptSchema, authorConfigSaveSchema, authorConfigViewSchema } from '@agent4novel/contracts'
 import type { AgentFileUpload, AuthorConfigSave } from '@agent4novel/contracts'
 import type { AuthorConfigService } from '../config/author-config-service.js'
 import { KnownError } from '../errors.js'
 import { contractJson, responseUnavailable } from '../contract-response.js'
+import { typedJson } from '../rpc-input.js'
 
 export function authorConfigRoutes(service: AuthorConfigService) {
   const app = new Hono()
@@ -24,9 +25,9 @@ export function authorConfigRoutes(service: AuthorConfigService) {
     try { return JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(await c.req.arrayBuffer())) }
     catch { throw new KnownError('config-invalid', 'invalid configuration request') }
   }
-  app.get(`${base}/agent-config`, c => contractJson(c, authorConfigViewSchema, service.get(c.req.param('id'))))
-  app.put(`${base}/agent-config`, async c => contractJson(c, authorConfigReceiptSchema, service.save(c.req.param('id'), await body(c) as AuthorConfigSave)))
-  app.post(`${base}/agent-files`, async c => contractJson(c, agentFileSchema, service.upload(c.req.param('id'), await body(c) as AgentFileUpload)))
-  app.get(`${base}/agent-files/:fileId`, c => contractJson(c, agentFileReadSchema, service.readFile(c.req.param('id'), c.req.param('fileId'))))
-  return app
+  const routes1 = app.get(`${base}/agent-config`, c => contractJson(c, authorConfigViewSchema, service.get(c.req.param('id'))))
+  const routes2 = routes1.put(`${base}/agent-config`, typedJson(authorConfigSaveSchema), async c => contractJson(c, authorConfigReceiptSchema, service.save(c.req.param('id'), await body(c) as AuthorConfigSave)))
+  const routes3 = routes2.post(`${base}/agent-files`, typedJson(agentFileUploadSchema), async c => contractJson(c, agentFileSchema, service.upload(c.req.param('id'), await body(c) as AgentFileUpload)))
+  const routes4 = routes3.get(`${base}/agent-files/:fileId`, c => contractJson(c, agentFileReadSchema, service.readFile(c.req.param('id'), c.req.param('fileId'))))
+  return routes4
 }

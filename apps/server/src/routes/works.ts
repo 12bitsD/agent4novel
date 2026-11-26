@@ -20,7 +20,7 @@ import {
   outlineApprovalRequestSchema, outlineApprovalResponseSchema, outlineApprovalRequestBytes,
   advanceOutcomeDtoSchema, pipelineStateSchema, settingApproveResponseSchema, diagnosticResponseSchema, httpErrorSchema,
 } from '@agent4novel/contracts'
-import type { ApiError, Artifact, JsonValue, HumanStatus, ArtifactKind, OutlineContent, OutlineDraft, WorkflowState, WorkView, LlmTelemetry } from '@agent4novel/contracts'
+import type { BeatApproveRequest, BeatRegenerateRequest, ProseApproveRequest, ProseRegenerateRequest, ProseSaveRequest, ApiError, Artifact, JsonValue, HumanStatus, ArtifactKind, OutlineContent, OutlineDraft, WorkflowState, WorkView, LlmTelemetry } from '@agent4novel/contracts'
 import type { Pipeline } from '../pipeline/pipeline.js'
 import { KnownError } from '../errors.js'
 import { diagnosticsFor, withRequest, currentRequest, recordCommand } from '../steps/telemetry.js'
@@ -32,6 +32,7 @@ import { approveProse, saveProse } from '../prose-review.js'
 import { observeProse, ProseCommandError, proseFailureCode, proseResponseError } from '../prose-command.js'
 import { safeLog } from '../safe-log.js'
 import { chapterSummaries, chapterWorkflow, currentChapterOf } from '../chapter-view.js'
+import { typedJson, typedQuery } from '../rpc-input.js'
 
 // id 规整(#4 决策 6):已有 id 保留(上下移/编辑不动标识),新项(无 id)按「现存最大序号 +1」
 // 补注入,保持与生成时相同的位置编号格式(删除后按位置重排会撞号,故取 max+1)
@@ -64,19 +65,17 @@ function errorBody(code: string, message: string, retryable = false, attemptId?:
   return { code, message, retryable, ...(attemptId ? { attemptId } : {}) }
 }
 
-async function readJsonBody(
-  c: Context,
-): Promise<{ ok: true; data: unknown } | { ok: false; response: Response }> {
+async function readJsonBody(c: Context) {
   try {
-    return { ok: true, data: await c.req.json() }
+    return { ok: true as const, data: await c.req.json() }
   } catch {
-    return { ok: false, response: c.json(errorBody('bad-json', 'invalid json body'), 400) }
+    return { ok: false as const, response: c.json(errorBody('bad-json', 'invalid json body'), 400) }
   }
 }
 
 // 错误分类(#3c 决策 16):依赖未就绪/版本冲突 409,内容非法 400/422,
 // 模型输出非法 502,不可用/超时 503/504,未知 500
-function routeError(c: Context, err: unknown): Response {
+function routeError(c: Context, err: unknown) {
   const msg = err instanceof Error ? err.message : String(err)
   if (err instanceof KnownError) {
     const body = errorBody(err.code, msg, err.retryable, err.attemptId)
@@ -113,7 +112,7 @@ function routeError(c: Context, err: unknown): Response {
 }
 
 // The same observed head validates the request and conditions the actual store commit.
-function assertHead(c: Context, head: Artifact | undefined, expected: number): Response | null {
+function assertHead(c: Context, head: Artifact | undefined, expected: number) {
   if (!head || head.version !== expected) {
     return c.json(errorBody('version-conflict', 'artifact head changed'), 409)
   }
@@ -177,7 +176,7 @@ export type WorksRoutesDeps = {
   meta?: { demo: boolean }
 }
 
-export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
+export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps) {
   const app = new Hono()
   app.onError((_error, c) => responseUnavailable(c))
   app.use('*', async (c, next) => {
@@ -192,7 +191,8 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
   // current work view intentionally exposes only heads; this route requires
   // both the immutable identity and version so a caller cannot accidentally
   // treat a newer head as the requested history.
-  app.get('/api/works/:id/artifacts/:kind/:chapter/versions/:version', c => {
+  app.use('/api/works/:id/artifacts/:kind/:chapter/versions/:version', typedQuery(z.object({ artifactId: z.string().min(1).max(128) }).strict()))
+  const routes1 = app.get('/api/works/:id/artifacts/:kind/:chapter/versions/:version', c => {
     const parsed = z.object({
       kind: z.enum(['beat', 'prose']), chapter: z.coerce.number().int().positive().safe(),
       version: z.coerce.number().int().positive().safe(), artifactId: z.string().min(1).max(128),
@@ -218,9 +218,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     if (workId) recordCommand(workId, failure.command, code)
     return c.json(failure, code === 'payload-too-large' ? 413 : 400)
   }
-  for (const operation of ['approve', 'regenerate'] as const) app.post(`/api/works/:id/artifacts/beat/${operation}`, bodyLimit({
-    maxSize: beatLimits.bodyBytes, onError: c => rejectBeatRequest(c, 'payload-too-large'),
-  }), async c => {
+  const beatHandler = <Operation extends 'approve' | 'regenerate'>(operation: Operation) => async (c: Context<{}, '/api/works/:id/artifacts/beat/:operation', { in: { json: Operation extends 'approve' ? BeatApproveRequest : BeatRegenerateRequest }; out: { json: Operation extends 'approve' ? BeatApproveRequest : BeatRegenerateRequest } }>) => {
     let body: unknown
     try { body = await c.req.json() } catch { return rejectBeatRequest(c, 'bad-json') }
     const head = beatRequestHeadSchema.passthrough().safeParse(body)
@@ -259,12 +257,19 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
         ...(invalid && code === 'invalid-content' ? { issues: invalid.issues.slice(0, 128).map(issue => ({ path: issue.path[0] === 'content' || issue.path[0] === 'instructions' ? issue.path : ['content', ...issue.path], code: issue.code, message: 'invalid field' })) } : {}),
       }), status)
     }
-  })
+  }
+  const routes2 = routes1
+    .post('/api/works/:id/artifacts/beat/approve', bodyLimit({
+    maxSize: beatLimits.bodyBytes, onError: c => rejectBeatRequest(c, 'payload-too-large'),
+  }), typedJson(beatApproveRequestSchema), beatHandler('approve'))
+    .post('/api/works/:id/artifacts/beat/regenerate', bodyLimit({
+    maxSize: beatLimits.bodyBytes, onError: c => rejectBeatRequest(c, 'payload-too-large'),
+  }), typedJson(beatRegenerateRequestSchema), beatHandler('regenerate'))
 
-  app.post('/api/works/:id/artifacts/beat/select', bodyLimit({
+  const routes3 = routes2.post('/api/works/:id/artifacts/beat/select', bodyLimit({
     maxSize: beatLimits.bodyBytes,
     onError: c => c.json(errorBody('payload-too-large', 'request body too large'), 413),
-  }), async c => {
+  }), typedJson(beatVariantSelectionRequestSchema), async c => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = beatVariantSelectionRequestSchema.safeParse(body.data)
@@ -293,9 +298,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     if (workId) recordCommand(workId, failure.command, code)
     return c.json(failure, code === 'payload-too-large' ? 413 : 400)
   }
-  for (const operation of ['approve', 'regenerate', 'save'] as const) app.post(`/api/works/:id/artifacts/prose/${operation}`, bodyLimit({
-    maxSize: proseLimits.bodyBytes, onError: c => rejectProseRequest(c, 'payload-too-large'),
-  }), async c => {
+  const proseHandler = <Operation extends 'approve' | 'regenerate' | 'save'>(operation: Operation) => async (c: Context<{}, '/api/works/:id/artifacts/prose/:operation', { in: { json: Operation extends 'approve' ? ProseApproveRequest : Operation extends 'save' ? ProseSaveRequest : ProseRegenerateRequest }; out: { json: Operation extends 'approve' ? ProseApproveRequest : Operation extends 'save' ? ProseSaveRequest : ProseRegenerateRequest } }>) => {
     let body: unknown
     try { body = await c.req.json() } catch { return rejectProseRequest(c, 'bad-json') }
     const head = (operation === 'save' ? proseRequestHeadSchema.extend({ expectedHumanStatus: z.enum(['pending', 'approved']) }) : proseRequestHeadSchema).passthrough().safeParse(body)
@@ -342,12 +345,22 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
         ...(invalid && code === 'invalid-content' ? { issues: invalid.issues.slice(0, 128).map(issue => ({ path: issue.path[0] === 'content' || issue.path[0] === 'instructions' ? issue.path : ['content', ...issue.path], code: issue.code, message: 'invalid field' })) } : {}),
       }), status)
     }
-  })
+  }
+  const routes4 = routes3
+    .post('/api/works/:id/artifacts/prose/approve', bodyLimit({
+    maxSize: proseLimits.bodyBytes, onError: c => rejectProseRequest(c, 'payload-too-large'),
+  }), typedJson(proseApproveRequestSchema), proseHandler('approve'))
+    .post('/api/works/:id/artifacts/prose/regenerate', bodyLimit({
+    maxSize: proseLimits.bodyBytes, onError: c => rejectProseRequest(c, 'payload-too-large'),
+  }), typedJson(proseRegenerateRequestSchema), proseHandler('regenerate'))
+    .post('/api/works/:id/artifacts/prose/save', bodyLimit({
+    maxSize: proseLimits.bodyBytes, onError: c => rejectProseRequest(c, 'payload-too-large'),
+  }), typedJson(proseSaveRequestSchema), proseHandler('save'))
 
-  app.post('/api/works/:id/artifacts/outline/approve', bodyLimit({
+  const routes5 = routes4.post('/api/works/:id/artifacts/outline/approve', bodyLimit({
     maxSize: outlineApprovalRequestBytes,
     onError: c => c.json(errorBody('payload-too-large', 'outline approval request exceeds body limit'), 413),
-  }), async c => {
+  }), typedJson(outlineApprovalRequestSchema), async c => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = outlineApprovalRequestSchema.safeParse(body.data)
@@ -361,10 +374,10 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
 
   // creative 再生固定作者看到的 creative/caption 基线；成功只返回新 pending head。
   app.use('/api/works/:id/artifacts/creative/regenerate', async (_c, next) => withRequest(crypto.randomUUID(), meta?.demo ?? true, next))
-  app.post('/api/works/:id/artifacts/creative/regenerate', bodyLimit({
+  const routes6 = routes5.post('/api/works/:id/artifacts/creative/regenerate', bodyLimit({
     maxSize: creativeLimits.bodyBytes,
     onError: c => c.json(errorBody('payload-too-large', 'creative regeneration request exceeds body limit'), 413),
-  }), async c => {
+  }), typedJson(creativeRegenerateRequestSchema), async c => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = creativeRegenerateRequestSchema.safeParse(body.data)
@@ -387,10 +400,10 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     }
   })
 
-  app.post('/api/works/:id/artifacts/setting/approve', bodyLimit({
+  const routes7 = routes6.post('/api/works/:id/artifacts/setting/approve', bodyLimit({
     maxSize: settingLimits.bodyBytes,
     onError: (c) => c.json(errorBody('payload-too-large', 'setting request exceeds body limit'), 413),
-  }), async (c) => {
+  }), typedJson(settingApproveRequestSchema), async (c) => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = settingApproveRequestSchema.safeParse(body.data)
@@ -412,9 +425,9 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     }
   })
 
-  app.get('/api/works', (c) => contractJson(c, workListResponseSchema, store.listWorks()))
+  const routes8 = routes7.get('/api/works', (c) => contractJson(c, workListResponseSchema, store.listWorks()))
 
-  app.post('/api/works', async (c) => {
+  const routes9 = routes8.post('/api/works', typedJson(workCreateRequestSchema), async (c) => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = workCreateRequestSchema.safeParse(body.data)
@@ -428,7 +441,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     return contractJson(c, workSchema, work, 201)
   })
 
-  app.get('/api/works/:id', (c) => {
+  const routes10 = routes9.get('/api/works/:id', (c) => {
     const workId = c.req.param('id')
     const work = store.getWork(workId)
     if (!work) return c.json(errorBody('work-not-found', 'not found'), 404)
@@ -445,7 +458,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
   })
 
   // saveCreativeDraft:存全部方向,永远 pending(不再是「人工保存即通过」)
-  app.put('/api/works/:id/artifacts/creative', async (c) => {
+  const routes11 = routes10.put('/api/works/:id/artifacts/creative', typedJson(creativeDraftRequestSchema), async (c) => {
     const workId = c.req.param('id')
     const work = store.getWork(workId)
     if (!work) return c.json(errorBody('work-not-found', 'not found'), 404)
@@ -465,7 +478,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
   })
 
   // selectCreativeDirection:显式选定单方向 → 单方向新版本 + approved
-  app.post('/api/works/:id/artifacts/creative/select', async (c) => {
+  const routes12 = routes11.post('/api/works/:id/artifacts/creative/select', typedJson(selectCreativeRequestSchema), async (c) => {
     const workId = c.req.param('id')
     const work = store.getWork(workId)
     if (!work) return c.json(errorBody('work-not-found', 'not found'), 404)
@@ -496,7 +509,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
   })
 
   // saveOutlineDraft(#4):保存大纲草稿,永远 pending;新版通过走专用可见版本条件命令。
-  app.put('/api/works/:id/artifacts/outline', async (c) => {
+  const routes13 = routes12.put('/api/works/:id/artifacts/outline', typedJson(outlineDraftRequestSchema), async (c) => {
     const workId = c.req.param('id')
     const work = store.getWork(workId)
     if (!work) return c.json(errorBody('work-not-found', 'not found'), 404)
@@ -517,7 +530,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
 
   // advance = 推进到下一个关卡(链式);返回可穷举 outcome。
   // #14:响应内联本次推进期间的 LLM 遥测(账本 cursor 前后差集),Agent 一次调用拿到完整观测
-  app.post('/api/works/:id/advance', async (c) => {
+  const routes14 = routes13.post('/api/works/:id/advance', async (c) => {
     const workId = c.req.param('id')
     const requestId = crypto.randomUUID()
     const started = Date.now()
@@ -549,7 +562,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     }
   })
 
-  app.post('/api/works/:id/chapters/start', bodyLimit({ maxSize: 4096, onError: c => c.json(errorBody('payload-too-large', 'chapter request exceeds body limit'), 413) }), async c => {
+  const routes15 = routes14.post('/api/works/:id/chapters/start', bodyLimit({ maxSize: 4096, onError: c => c.json(errorBody('payload-too-large', 'chapter request exceeds body limit'), 413) }), typedJson(startChapterRequestSchema), async c => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = startChapterRequestSchema.safeParse(body.data)
@@ -572,7 +585,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
   })
 
   // LLM 遥测查询口(#14):回看某作品的全部 callLlm 记录(进程内账本,随进程生命周期)
-  app.get('/api/works/:id/telemetry', (c) => {
+  const routes16 = routes15.get('/api/works/:id/telemetry', typedQuery(diagnosticQuerySchema), (c) => {
     const workId = c.req.param('id')
     if (!store.getWork(workId)) return c.json(errorBody('work-not-found', 'not found'), 404)
     const raw = c.req.queries()
@@ -582,7 +595,7 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     return contractJson(c, diagnosticResponseSchema, diagnosticsFor(workId, query.data))
   })
 
-  app.post('/api/works/:id/approve', async (c) => {
+  const routes17 = routes16.post('/api/works/:id/approve', typedJson(approveRequestSchema), async (c) => {
     const body = await readJsonBody(c)
     if (!body.ok) return body.response
     const parsed = approveRequestSchema.safeParse(body.data)
@@ -611,5 +624,5 @@ export function worksRoutes({ store, pipeline, meta }: WorksRoutesDeps): Hono {
     }
   })
 
-  return app
+  return routes17
 }

@@ -3,6 +3,7 @@ import { apiErrorSchema, settingApproveResponseSchema, workViewSchema } from '@a
 import type { SettingReviewState } from './setting-review.js'
 import { reduceSettingReview } from './setting-review.js'
 import { withDeadline } from './request-deadline.js'
+import { encodedParam, readJson, rpcClient, rpcOptions } from './rpc-client.js'
 
 class SettingRequestError extends Error {
   constructor(readonly status: number, readonly details: ApiError) { super(details.message) }
@@ -10,9 +11,9 @@ class SettingRequestError extends Error {
 export async function confirmSettingApproval(state: SettingReviewState): Promise<{ state: SettingReviewState; work?: WorkView }> {
   try {
     const work = await withDeadline(10_000, async (signal) => {
-      const response = await fetch(`/api/works/${encodeURIComponent(state.baseline.workId)}`, { signal })
+      const response = await rpcClient.api.works[':id'].$get({ param: { id: encodedParam(state.baseline.workId) } }, rpcOptions(signal))
       if (!response.ok) throw new Error('暂时无法读取服务器结果')
-      const parsed = workViewSchema.parse(await response.json())
+      const parsed = workViewSchema.parse(await readJson(response))
       if (parsed.id !== state.baseline.workId) throw new Error('服务器返回了不同作品')
       return parsed
     })
@@ -38,10 +39,8 @@ export async function finishSettingApproval(state: SettingReviewState): Promise<
 
 export async function postSettingApproval(workId: string, request: SettingApproveRequest): Promise<SettingArtifact> {
   return withDeadline(30_000, async (signal) => {
-    const response = await fetch(`/api/works/${encodeURIComponent(workId)}/artifacts/setting/approve`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(request), signal,
-    })
-    const body: unknown = await response.json()
+    const response = await rpcClient.api.works[':id'].artifacts.setting.approve.$post({ param: { id: encodedParam(workId) }, json: request }, rpcOptions(signal))
+    const body: unknown = await readJson(response)
     if (!response.ok) {
       const parsed = apiErrorSchema.safeParse(body)
       if (parsed.success) throw new SettingRequestError(response.status, parsed.data)
