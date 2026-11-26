@@ -1,5 +1,5 @@
-import { describe, expect, it } from 'vitest'
-import { beatContentSchema, proseContentSchema, settingContentSchema, settingExtensionReceiptSchema, settingExtensionResourceSchema } from '@agent4novel/contracts'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { beatContentSchema, proseContentSchema, settingContentSchema, settingExtensionProposalRecordSchema, settingExtensionReceiptSchema, settingExtensionResourceSchema } from '@agent4novel/contracts'
 import { createApp } from '../src/app.js'
 import { InMemoryStore } from '../src/store/in-memory-store.js'
 import { SqliteStore } from '../src/store/sqlite-store.js'
@@ -9,6 +9,7 @@ import { fakeArtifactStep } from './fakes.js'
 import { approveSetting } from '../src/setting-review.js'
 import { approveBeat } from '../src/beat-review.js'
 import { approveProse } from '../src/prose-review.js'
+import { isValidApprovedExtensionCandidate } from '../src/setting-extension.js'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -85,6 +86,7 @@ async function chapterFixture() {
 }
 
 describe('append-only setting extension', () => {
+  afterEach(() => vi.restoreAllMocks())
   it.each([['memory', () => new InMemoryStore()], ['sqlite', () => new SqliteStore(':memory:')]] as const)('proposes, approves and replays on %s', async (_name, makeStore) => {
     const f = fixture(makeStore())
     const proposed = await f.app.request(`/api/works/${f.work.id}/setting-extensions`, { method: 'POST', headers, body: JSON.stringify(proposal(f.base)) })
@@ -190,6 +192,27 @@ describe('append-only setting extension', () => {
     expect(await (await f.app.request(`/api/works/${f.work.id}/setting-extensions/${requestId}`)).json()).toMatchObject({ status: 'none' })
   })
 
+  it('reports truncation totals only when Setting extension issues exceed 128', async () => {
+    const f = fixture()
+    const request = { ...proposal(f.base), extension: { title: '大量补充', items: Array.from({ length: 129 }, () => ({})) } }
+    const response = await f.app.request(`/api/works/${f.work.id}/setting-extensions`, { method: 'POST', headers, body: JSON.stringify(request) })
+    expect(response.status).toBe(400)
+    const body = await response.json() as { issues: unknown[] }
+    expect(body).toMatchObject({ code: 'invalid-input', issueCount: 258, issuesTruncated: true })
+    expect(body.issues).toHaveLength(128)
+    expect(body.issues[0]).toEqual({ path: ['extension', 'items', 0, 'title'], code: 'invalid_type', message: 'invalid field' })
+    expect(body.issues.at(-1)).toEqual({ path: ['extension', 'items', 63, 'content'], code: 'invalid_type', message: 'invalid field' })
+
+    const ordinary = await f.app.request(`/api/works/${f.work.id}/setting-extensions`, {
+      method: 'POST', headers, body: JSON.stringify({ ...proposal(f.base), extension: { title: '补充', items: [{}] } }),
+    })
+    expect(ordinary.status).toBe(400)
+    const ordinaryBody = await ordinary.json() as { issues: unknown[] }
+    expect(ordinaryBody.issues).toHaveLength(2)
+    expect(ordinaryBody).not.toHaveProperty('issueCount')
+    expect(ordinaryBody).not.toHaveProperty('issuesTruncated')
+  })
+
   it('atomically rejects a proposal when any current chapter head is pending', async () => {
     const f = fixture()
     f.store.appendArtifact(f.work.id, 'beat', { title: '待审章纲', goal: '内容', writingPlan: [{ itemId: 'plan-1', title: '安排', content: '内容' }], ending: '结束' }, { chapter: 1 })
@@ -226,24 +249,31 @@ describe('append-only setting extension', () => {
     expect(f.store.getArtifactVersion(f.work.id, 'prose', 1, oldChapter.id, oldChapter.version)!.inputs).toContainEqual({ kind: 'setting', artifactId: oldSetting.id, version: oldSetting.version })
   })
 
-  it('restarts SQLite with pending proposal and migrates a v3 database to v4', () => {
+  it('restarts SQLite with pending proposal and migrates a v3 database to v5', () => {
     const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-'))
     const path = join(dir, 'db.sqlite')
     try {
       const store = new SqliteStore(path)
       const f = fixture(store)
+      store.appendArtifact(f.work.id, 'caption', caption)
+      store.setStatus(f.work.id, 'caption', 'approved')
       store.proposeSettingExtension(f.work.id, proposal(f.base))
       store.close()
       const reopened = new SqliteStore(path)
       expect(reopened.getSettingExtension(f.work.id, requestId).status).toBe('pending')
       reopened.close()
       const raw = new Database(path)
-      raw.exec('DROP TABLE setting_extension_proposals; PRAGMA user_version = 3')
+      const beforeRows = raw.prepare('SELECT * FROM artifacts ORDER BY id').all()
+      expect(beforeRows).toHaveLength(5)
+      raw.exec('DROP INDEX artifact_work_head; DROP INDEX agent_file_work; DROP TABLE setting_extension_proposals; PRAGMA user_version = 3')
       raw.close()
       const migrated = new SqliteStore(path)
       expect(migrated.getSettingExtension(f.work.id, requestId).status).toBe('none')
       const check = new Database(path)
-      try { expect(check.pragma('user_version', { simple: true })).toBe(4) } finally { check.close() }
+      try {
+        expect(check.pragma('user_version', { simple: true })).toBe(5)
+        expect(check.prepare('SELECT * FROM artifacts ORDER BY id').all()).toEqual(beforeRows)
+      } finally { check.close() }
       migrated.close()
     } finally { rmSync(dir, { recursive: true, force: true }) }
   })
@@ -292,6 +322,29 @@ describe('append-only setting extension', () => {
     }
   })
 
+  function failOnSecondSettingExtensionWrite() {
+    const observed: string[] = []
+    const prepare = Database.prototype.prepare
+    const driver = vi.spyOn(Database.prototype, 'prepare').mockImplementation(function (this: Database.Database, sql) {
+      const canonicalInsert = sql.startsWith('INSERT INTO artifacts ')
+      const proposalWrite = sql.startsWith('INSERT INTO setting_extension_proposals ')
+      if (!canonicalInsert && !proposalWrite) return prepare.call(this, sql)
+      const statement = prepare.call(this, sql) as Database.Statement<unknown[]>
+      const run = statement.run.bind(statement)
+      statement.run = (...params: unknown[]) => {
+        if (proposalWrite) {
+          observed.push('proposal-write-reached')
+          throw new Database.SqliteError('synthetic proposal write failure', 'SQLITE_ERROR')
+        }
+        const result = run(...params)
+        observed.push('canonical-insert-complete')
+        return result
+      }
+      return statement
+    })
+    return { observed, restore: () => driver.mockRestore() }
+  }
+
   it('rolls back both the canonical append and proposal status when SQLite commit fails', () => {
     const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-rollback-'))
     const path = join(dir, 'db.sqlite')
@@ -307,5 +360,185 @@ describe('append-only setting extension', () => {
       expect(store.getWork(f.work.id)!.artifacts.filter(a => a.kind === 'setting')).toHaveLength(1)
       store.close()
     } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('requires the candidate to equal exactly the base plus one trailing extension and one base input', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-exact-'))
+    const path = join(dir, 'db.sqlite')
+    try {
+      const store = new SqliteStore(path)
+      const f = fixture(store)
+      const base = f.store.getArtifactVersion(f.work.id, 'setting', undefined, f.base.artifactId, f.base.version)!
+      store.proposeSettingExtension(f.work.id, proposal(f.base))
+      const receipt = store.approveSettingExtension(f.work.id, { requestId, expectedBase: f.base })
+      const candidate = f.store.getArtifactVersion(f.work.id, 'setting', undefined, receipt.candidate!.artifactId, receipt.candidate!.version)!
+      const raw = new Database(path)
+      const row = raw.prepare('SELECT record FROM setting_extension_proposals WHERE work_id = ? AND request_id = ?').get(f.work.id, requestId) as { record: string }
+      raw.close()
+      const record = settingExtensionProposalRecordSchema.parse(JSON.parse(row.record))
+      expect(isValidApprovedExtensionCandidate(record, candidate, base)).toBe(true)
+      const content = settingContentSchema.parse(candidate.content)
+      const variants = [
+        { ...candidate, content: { ...content, overview: 'tampered old content' } },
+        { ...candidate, content: { ...content, extensions: [...content.extensions, content.extensions[0]!] } },
+        { ...candidate, content: { ...content, extensions: [content.extensions[0]!, ...content.extensions] } },
+        { ...candidate, inputs: [...candidate.inputs!, candidate.inputs![0]!] },
+        { ...candidate, inputs: [] },
+      ]
+      for (const variant of variants) expect(isValidApprovedExtensionCandidate(record, variant, base)).toBe(false)
+      expect(isValidApprovedExtensionCandidate(record, candidate, undefined)).toBe(false)
+      store.close()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it.each(['memory', 'sqlite'] as const)('rejects a tampered approved candidate on GET and approve replay on %s', adapter => {
+    const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-replay-corrupt-'))
+    const path = join(dir, 'db.sqlite')
+    try {
+      class CorruptMemoryStore extends InMemoryStore {
+        override getArtifactVersion(...args: Parameters<InMemoryStore['getArtifactVersion']>) {
+          const artifact = super.getArtifactVersion(...args)
+          if (artifact?.kind === 'setting' && artifact.version === 2) {
+            const content = settingContentSchema.parse(artifact.content)
+            return { ...artifact, content: { ...content, overview: 'tampered old content' } }
+          }
+          return artifact
+        }
+      }
+      const store = adapter === 'memory' ? new CorruptMemoryStore() : new SqliteStore(path)
+      const f = fixture(store)
+      store.proposeSettingExtension(f.work.id, proposal(f.base))
+      const receipt = store.approveSettingExtension(f.work.id, { requestId, expectedBase: f.base })
+      expect(receipt.candidate).not.toBeNull()
+      if (adapter === 'sqlite') {
+        const candidate = store.getArtifactVersion(f.work.id, 'setting', undefined, receipt.candidate!.artifactId, receipt.candidate!.version)!
+        const content = settingContentSchema.parse(candidate.content)
+        const raw = new Database(path)
+        raw.prepare('UPDATE artifacts SET content = ? WHERE id = ?').run(JSON.stringify({ ...content, overview: 'tampered old content' }), candidate.id)
+        raw.close()
+      }
+      const prepare = adapter === 'sqlite' ? vi.spyOn(Database.prototype, 'prepare') : undefined
+      for (const action of [
+        () => store.getSettingExtension(f.work.id, requestId),
+        () => store.proposeSettingExtension(f.work.id, proposal(f.base)),
+        () => store.approveSettingExtension(f.work.id, { requestId, expectedBase: f.base }),
+      ]) expect(action).toThrow(expect.objectContaining({ code: 'invalid-stored-data' }))
+      expect(store.getWork(f.work.id)!.artifacts.find(a => a.kind === 'setting')!.version).toBe(2)
+      const writes = prepare?.mock.calls.map(([sql]) => sql).filter(sql => sql.includes('setting_extension_proposals') && /^(INSERT|UPDATE|REPLACE)\b/.test(sql.trimStart()))
+      expect(writes ?? []).toEqual([])
+      prepare?.mockRestore()
+      if (store instanceof SqliteStore) store.close()
+    } finally { rmSync(dir, { recursive: true, force: true }) }
+  })
+
+  it('skips record updates for legal propose, approve and cancel replays', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-replay-writes-'))
+    const path = join(dir, 'db.sqlite')
+    const prepare = vi.spyOn(Database.prototype, 'prepare')
+    try {
+      const store = new SqliteStore(path)
+      const f = fixture(store)
+      store.proposeSettingExtension(f.work.id, proposal(f.base))
+      const approved = store.approveSettingExtension(f.work.id, { requestId, expectedBase: f.base })
+      const secondBase = approved.candidate!
+      const secondId = '66666666-6666-4666-8666-666666666666'
+      store.proposeSettingExtension(f.work.id, proposal(secondBase, secondId))
+      store.cancelSettingExtension(f.work.id, { requestId: secondId, expectedBase: secondBase })
+      prepare.mockClear()
+      store.proposeSettingExtension(f.work.id, proposal(f.base))
+      store.approveSettingExtension(f.work.id, { requestId, expectedBase: f.base })
+      store.cancelSettingExtension(f.work.id, { requestId: secondId, expectedBase: secondBase })
+      const writes = prepare.mock.calls.map(([sql]) => sql).filter(sql => sql.includes('setting_extension_proposals') && /^(INSERT|UPDATE|REPLACE)\b/.test(sql.trimStart()))
+      expect(writes).toEqual([])
+      store.close()
+    } finally {
+      prepare.mockRestore()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('commits both the canonical append and proposal status without injected failure', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-control-'))
+    const path = join(dir, 'db.sqlite')
+    const store = new SqliteStore(path)
+    try {
+      const f = fixture(store)
+      const originalHead = store.getWork(f.work.id)!.artifacts.find(a => a.kind === 'setting')!
+      const proposed = await f.app.request(`/api/works/${f.work.id}/setting-extensions`, {
+        method: 'POST', headers, body: JSON.stringify(proposal(f.base)),
+      })
+      expect(proposed.status).toBe(201)
+      const approved = await f.app.request(`/api/works/${f.work.id}/setting-extensions/${requestId}/approve`, {
+        method: 'POST', headers, body: JSON.stringify({ requestId, expectedBase: f.base }),
+      })
+      expect(approved.status).toBe(200)
+      const receipt = settingExtensionReceiptSchema.parse(await approved.json())
+      expect(receipt).toMatchObject({ operation: 'approve', outcome: 'success', writeOutcome: 'committed', errorCode: null })
+      expect(receipt.candidate).not.toBeNull()
+      const candidate = receipt.candidate!
+      store.close()
+      const reopened = new SqliteStore(path)
+      try {
+        const persistedCandidate = reopened.getArtifactVersion(f.work.id, 'setting', undefined, candidate.artifactId, candidate.version)!
+        expect(persistedCandidate).toMatchObject({
+          version: originalHead.version + 1,
+          humanStatus: 'approved',
+          inputs: [{ kind: 'setting', artifactId: originalHead.id, version: originalHead.version }],
+        })
+        expect(reopened.getArtifactVersion(f.work.id, 'setting', undefined, originalHead.id, originalHead.version)).toEqual(originalHead)
+        expect(reopened.getSettingExtension(f.work.id, requestId)).toMatchObject({ status: 'approved', candidate })
+      } finally { reopened.close() }
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('rolls back the completed canonical insert when the second SQLite write fails', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'a4n-setting-extension-second-write-'))
+    const path = join(dir, 'db.sqlite')
+    const store = new SqliteStore(path)
+    try {
+      const f = fixture(store)
+      const originalHead = store.getWork(f.work.id)!.artifacts.find(a => a.kind === 'setting')!
+      const proposed = await f.app.request(`/api/works/${f.work.id}/setting-extensions`, {
+        method: 'POST', headers, body: JSON.stringify(proposal(f.base)),
+      })
+      expect(proposed.status).toBe(201)
+      const pending = store.getSettingExtension(f.work.id, requestId)
+      expect(pending).toMatchObject({ status: 'pending', candidate: null })
+      const driver = failOnSecondSettingExtensionWrite()
+      let approved: Response
+      try {
+        approved = await f.app.request(`/api/works/${f.work.id}/setting-extensions/${requestId}/approve`, {
+          method: 'POST', headers, body: JSON.stringify({ requestId, expectedBase: f.base }),
+        })
+      } finally { driver.restore() }
+      expect(driver.observed).toEqual(['canonical-insert-complete', 'proposal-write-reached'])
+      expect(approved.status).toBe(500)
+      expect(await approved.json()).toEqual({ code: 'internal-error', message: 'response unavailable', retryable: false })
+      store.close()
+      const raw = new Database(path, { readonly: true })
+      try {
+        const rows = raw.prepare(`SELECT id, version, content, human_status, inputs FROM artifacts
+          WHERE work_id = ? AND kind = 'setting' ORDER BY version`).all(f.work.id) as Array<{
+            id: string; version: number; content: string; human_status: string; inputs: string | null
+          }>
+        expect(rows).toHaveLength(1)
+        const head = rows[0]!
+        expect(head).toMatchObject({ id: originalHead.id, version: originalHead.version, human_status: originalHead.humanStatus })
+        expect(JSON.parse(head.content)).toEqual(originalHead.content)
+        expect(head.inputs === null ? undefined : JSON.parse(head.inputs)).toEqual(originalHead.inputs)
+        const proposalRow = raw.prepare('SELECT record FROM setting_extension_proposals WHERE work_id = ? AND request_id = ?')
+          .get(f.work.id, requestId) as { record: string } | undefined
+        expect(proposalRow).toBeDefined()
+        expect(JSON.parse(proposalRow!.record)).toMatchObject({
+          requestId, status: 'pending', candidate: null, updatedAt: pending.updatedAt,
+        })
+      } finally { raw.close() }
+    } finally {
+      store.close()
+      rmSync(dir, { recursive: true, force: true })
+    }
   })
 })

@@ -16,7 +16,6 @@ const setting = { overview: '概览', world: [{ itemId: 'world-1', title: '世�
 const beatRequest = { chapter: 1, expectedArtifactId: 'beat-1', expectedHeadVersion: 1, content: { title: '', goal: '', writingPlan: [], ending: '' }, instructions: '' }
 const proseRequest = { chapter: 1, expectedArtifactId: 'prose-1', expectedHeadVersion: 1, content: { text: '' }, instructions: '' }
 const authorDocument = { preferences: {}, defaults: {}, steps: {} }
-const base = { artifactId: 'setting-1', version: 1 }
 
 type Call = { url: string; init: RequestInit | undefined }
 
