@@ -4,7 +4,7 @@
 
 核心读者是规划、实现、调试和评审本项目的 Agent。默认先按 `.claude/skills/agent4novel-wiki/SKILL.md` 检索并读取 `Agent Context`，只有任务需要时才展开技术方案或历史。
 
-恢复项目进度时，先读 [交接快照的当前里程碑与验证边界](../handoff.md#当前里程碑与验证边界)，再按本页索引进入相关 ticket。首章闭环、续章及完整 MVP 的完成状态分别核对 [#22](https://github.com/12bitsD/agent4novel/issues/22)、[#6](https://github.com/12bitsD/agent4novel/issues/6) 和 [#1](https://github.com/12bitsD/agent4novel/issues/1)。MVP 后的已交付增量见 [Wiki 051](./051-node-iteration-records.md)、[Wiki 046](./046-sqlite-concurrent-initialization.md)、[Wiki 012](./012-creative-regeneration.md) 和 [Wiki 020](./020-beat-variant-compare.md)。当前 Kimi 候选从 [#60](https://github.com/12bitsD/agent4novel/issues/60) 与 [Wiki 060](./060-kimi-provider.md) 进入；后续顺序见 [第二期路线](../plans/mvp-phase2-roadmap.md)。
+恢复项目进度时，先读 [交接快照的当前里程碑与验证边界](../handoff.md#当前里程碑与验证边界)，再按本页索引进入相关 ticket。首章闭环、续章及完整 MVP 的完成状态分别核对 [#22](https://github.com/12bitsD/agent4novel/issues/22)、[#6](https://github.com/12bitsD/agent4novel/issues/6) 和 [#1](https://github.com/12bitsD/agent4novel/issues/1)。后端治理从 [Wiki 068](./068-sqlite-read-scaling.md)–[Wiki 072](./072-runtime-static-lifecycle.md) 与 [Wiki 075](./075-logic-simplification.md) 进入；Web↔Server 类型化传输见 [Wiki 015](./015-hono-rpc.md)；作者编稿台、服务状态、运行观测与动效一致性见 [Wiki 049](./049-author-workbench.md)；后续顺序见 [第二期路线](../plans/mvp-phase2-roadmap.md)。
 
 ## 读者与内容边界
 

@@ -29,6 +29,7 @@ export default function ObservabilityPanel({ workId, inlineTelemetry }: {
 
   const records = data ? data.telemetry : inlineTelemetry
   const summary = summarizeTelemetry(records)
+  const lastCall = records.at(-1)
   const latest = [...records].reverse().slice(0, 8)
 
   const copyId = async (id: string) => {
@@ -42,17 +43,17 @@ export default function ObservabilityPanel({ workId, inlineTelemetry }: {
 
   return (
     <section className="observability-section" aria-label="运行观测">
-      <h2 className="section-heading">运行观测</h2>
-      {summary.lastStepId && summary.lastLatencyMs !== null ? (
+      {lastCall ? (
         <p className="observability-latest">
-          上一节点：{stepDisplayName(summary.lastStepId)} · 耗时 {formatLatency(summary.lastLatencyMs)}
-          <span className="observability-tokens">（输入 {tokenText(summary.inputTokens)} / 输出 {tokenText(summary.outputTokens)} tokens）</span>
+          上一节点：{stepDisplayName(lastCall.stepId, lastCall.chapter)} · 耗时 {formatLatency(lastCall.latencyMs)}
+          <span className="observability-tokens">（输入 {tokenText(lastCall.inputTokens ?? null)} / 输出 {tokenText(lastCall.outputTokens ?? null)} tokens）</span>
         </p>
       ) : (
         <p className="setting-muted">生成后可在此查看各节点耗时、Token 与错误分类。</p>
       )}
       <details className="observability-panel config-disclosure" open={open} onToggle={event => setOpen(event.currentTarget.open)}>
         <summary onClick={event => { event.preventDefault(); setOpen(value => !value) }}>运行观测{summary.totalCalls > 0 ? `（${summary.successCount} 成功 / ${summary.failureCount} 失败）` : ''}</summary>
+        {summary.totalCalls > 0 && <p className="observability-retention">累计 {summary.totalCalls} 次调用 · Token {tokenText(summary.inputTokens)} / {tokenText(summary.outputTokens)}</p>}
         {failed && <p className="setting-notice" role="status">暂时无法读取诊断记录；下方仅显示本页最近操作的数据。</p>}
         {latest.length > 0 ? (
           <ul className="observability-list">
@@ -68,7 +69,7 @@ export default function ObservabilityPanel({ workId, inlineTelemetry }: {
                   <span>Token {tokenText(item.inputTokens ?? null)} / {tokenText(item.outputTokens ?? null)}</span>
                 </div>
                 <div className="observability-ids">
-                  <code title={item.attemptId}>attempt {item.attemptId.slice(0, 8)}</code>
+                  <code title={item.attemptId}>attempt …{item.attemptId.slice(-8)}</code>
                   {item.requestId && <code title={item.requestId}>req {item.requestId.slice(0, 8)}</code>}
                   <button type="button" onClick={() => void copyId(item.requestId ?? item.attemptId)}>
                     {copied === (item.requestId ?? item.attemptId) ? '已复制' : '复制追踪 ID'}

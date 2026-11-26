@@ -3,14 +3,14 @@ wiki_id: "049"
 ticket: 49
 ticket_state: done
 context_state: current
-summary: "作者编稿台首期：稳定作品框架、真实材料交接与可见版本护栏"
-topics: ["frontend-design", "workbench", "material-handoff", "navigation-guards", "outline-approval"]
-code_paths: ["apps/web/src/WorkShell.tsx", "apps/web/src/MaterialFrame.tsx", "apps/web/src/pages/Workspace.tsx", "apps/web/src/pages", "packages/contracts/src", "apps/server/src/routes/works.ts", "apps/cli/src"]
-symbols: ["WorkShell", "MaterialFrame", "WorkSession", "approveOutline", "OutlineApprovalRequest"]
-inherits: ["047", "043", "019", "004"]
+summary: "作者编稿台：稳定作品框架、真实材料交接、服务状态与运行观测、可见版本护栏"
+topics: ["frontend-design", "workbench", "material-handoff", "navigation-guards", "outline-approval", "observability", "motion-tokens"]
+code_paths: ["apps/web/src/WorkShell.tsx", "apps/web/src/MaterialFrame.tsx", "apps/web/src/ServiceStatus.tsx", "apps/web/src/GenerationStatus.tsx", "apps/web/src/ObservabilityPanel.tsx", "apps/web/src/stability.ts", "apps/web/src/ui.ts", "apps/web/src/styles.css", "apps/web/src/pages/Workspace.tsx", "apps/web/src/pages", "packages/contracts/src", "apps/server/src/routes/works.ts", "apps/cli/src"]
+symbols: ["WorkShell", "MaterialFrame", "WorkSession", "ServiceStatusProvider", "GenerationStatus", "ObservabilityPanel", "summarizeTelemetry", "explainFailure", "approveOutline", "OutlineApprovalRequest"]
+inherits: ["047", "043", "019", "004", "015"]
 changed_by: []
-read_when: ["review-workbench", "change-material-handoff", "review-outline-approval", "debug-navigation-guards"]
-last_context_reviewed: "2026-10-07"
+read_when: ["review-workbench", "change-material-handoff", "review-outline-approval", "debug-navigation-guards", "change-observability-ui", "refine-motion-tokens"]
+last_context_reviewed: "2026-11-27"
 ---
 
 # 049 — 作者编稿台与材料交接
@@ -21,8 +21,8 @@ last_context_reviewed: "2026-10-07"
 - **原始目的**：[#49](https://github.com/12bitsD/agent4novel/issues/49)落实已认可的作者编稿台方向。作者要求独立review无遗漏后直接开发。
 - **实际落地**：W0–W4与K01代码已落地，完整本地门禁和隔离浏览器两章验收通过；正式候选双轴与发布结果由审核证据及GitHub回读持有。
 - **当前价值**：作品身份持续、材料变化、作者把关；B框架＋适配＋CSS，沿用各节点控制器与真实权限。
-- **后续变化**：PR50 已合并，#49 已按完成评论关闭；后置契约和工具/Wiki不联动，新增能力转入后续独立票。
-- **代码入口**：WorkShell/MaterialFrame组织呈现，Workspace/各Review执行原业务；新大纲条件请求涉及共享契约、Pipeline/Store和CLI。
+- **后续变化**：PR50 已合并，#49 已按完成评论关闭；2026-11-27 在本地分支 `feat/frontend-integration-polish` 接续接入页头服务状态、生成等待卡、右侧「运行观测」与全站语义类/动效 token（见上下文演进）；后置契约和工具/Wiki不联动。
+- **代码入口**：WorkShell/MaterialFrame组织呈现，Workspace/各Review执行原业务；ServiceStatus/GenerationStatus/ObservabilityPanel/stability.ts 负责连接状态与遥测投影；ui.ts/styles.css 持有语义类与动效 token；新大纲条件请求涉及共享契约、Pipeline/Store和CLI。
 
 ## 设计目的
 
@@ -101,6 +101,14 @@ K02–K06新增后端能力、丰富摘要/日期、创建幂等/精确回执、
 保留BC/047阅读和原文/UTF-16、背景字段安全renderer、显式续章、旧章保存后后章状态/衔接提示、上传Skill仅提示文本、原配置快照与坏例来源。不移动/重建用户数据库，不静默包含#46修复。
 
 ## 上下文演进
+
+### 2026-11-27 — 服务状态、运行观测与动效一致性接续
+
+- **触发证据**：Human 反馈“后端感觉应该已经差不多打磨好了…第一个任务是把后端接好。1. 稳定性指标。2. 各种动效设计和一致性，我们也要打磨好。”核查发现后端已有 `/api/health`、`/api/config`、`/api/works/:id/telemetry` 与响应内联遥测，但前端未消费；长耗时生成仅显示静态“正在生成……”，失败只暴露原始错误码；全站仅两处 CSS 过渡，且 `styles.css` 存在多处针对 `ui.ts` 内联样式的 `!important` 覆盖。
+- **原假设**：#49 首期交付的静态状态文本与 `ui.ts` 内联样式足以支撑长时间真实模型生成，遥测只需留在 CLI。
+- **决定**：沿用已拍板的 BC 黑白灰风格（不重开风格投票），在 `feat/frontend-integration-polish` 本地分支实施（合入 #15 RPC 与 main 后端治理基线 `15bd86d`）：①新增 `ServiceStatusProvider`/`ServiceStatusPill`（挂载检测 + 请求失败上报 + 手动重连，无轮询；`Entry` 复用同一份 `/api/config`）；②新增 `stability.ts` 纯函数派生（Token 未提供时如实显示“未提供”，“上一节点”只显示该步自身 Token，累计值单列）与 `explainFailure` 中文可解释化（保留原始错误码）；③新增 `GenerationStatus`（目标、客户端已等待秒数、上一节点耗时、可暂停的进度动画）与 `ObservabilityPanel`（首次展开按需读取 `/telemetry`，保持“打开/浏览作品只发一次 `GET /works/:id`”的既有读取契约；展示单步耗时/Token/模型/错误分类/`attempt…末8位`/`req`/复制追踪 ID 与进程内保留说明）；④全站 12 个组件迁移到 `.btn`/`.field`/`.card`/`.chip`/`.tab` 语义类并清除 `!important` 对抗；统一 `--dur-fast/base/slow`（120/180/240ms），`ConfirmDialog` 用 `@starting-style` 进入、取消时等待活动退出动画（无动画或减少动效同步关闭，确认立即执行命令），空间动效仅在 `prefers-reduced-motion: no-preference` 下启用；正文页头「开始下一章」保留唯一主按钮，「重生本章章纲/正文」降为次按钮。
+- **影响**：仅前端投影与样式层变化，不新增后端端点，不改 REST/CLI/Agent wire、CAS、unknown-write/readback 或自动保存语义。全量门禁：contracts 141、CLI 248、server 521（另 1 项容器外部 golden 在本机缺失跳过）、web 255，共 1165 通过；`pnpm typecheck`、`pnpm build`、`pnpm lint`、`node scripts/production-smoke.mjs` 全部通过。真实浏览器走通演示模式全流程（创意→大纲→设定→章纲→正文）及本机 mock live 链路（2.5s 生成等待卡、真实 SDK 遥测渲染、真实 4s `llm-timeout` 错误解释）；无头 Chrome 实测 1440/1024/890/768/375/320 无横向溢出，正文 20px/36px/680px 与手机 18px/32.4px/335px 保持，≤900px 主控件 44px，减少动效下卡片位移为 0。仅本地提交，未 push、未建 PR、未关闭 issue。
+- **上下文处理**：`preserve` 本页原始目的、Human 决定、K01 方案与冻结审核证据；`replace` 当前代码入口与视觉/观测现状。本轮未新建远端 issue，故按 Wiki 命名契约将接续上下文记于本页与 [Wiki015](./015-hono-rpc.md)。
 
 ### 2026-10-06 — 从研究方案进入获准首期开发
 

@@ -1,6 +1,6 @@
 # Handoff — agent4novel 会话接力快照
 
-> 用途：context compaction / 新会话接力。最后更新：2026-11-17。本机 MVP 已发布；#35/PR45、#47/PR48 与 #49/PR50 已关闭/合并（本轮 GitHub 回读）。当前进入 MVP 后第二期；#12、#20、#51、#46 已合并关闭。#60 Kimi provider 已合并关闭。#21 章节重生已完成：允许历史章重生，后续章保留并只提示连续性；#21/PR62 已合并关闭。#18 冲突设计已完成：Setting 前非阻断旁路、作者 disposition 和显式上下文。#17 设定扩展已按 Loop 完成并合入 main（PR65、CI 与 issue close 已回读）；原两个恶意持久 JSON 篡改硬化风险已由 #70 关闭，见 Wiki017/Wiki070。下一步是先对齐 #15 Hono RPC 技术整理；实现尚未获 Human 确认。#28/#29 与长篇质量评估保持后置。2026-11-13 起启动 #67 后端性能与稳定性治理：#68-#72 已在独立分支完成实现、定向回归、三轴审查和全量门禁；#75 后端逻辑简化已形成全量验证与独立复审候选；#73/#74 等 #15 基线固定。默认仅本地交付，不 push、不远端 merge、不关闭票据。
+> 用途：context compaction / 新会话接力。最后更新：2026-11-27。本机 MVP 已发布；#67 后端治理（#68–#72）与 #75 逻辑简化/ESLint 已合入本地 main（`b482d62`）。2026-11-27 在本地分支 `feat/frontend-integration-polish` 完成：①封存未提交的 #15 Hono RPC Round 3（`backup/hono-rpc-r3` `a6edbe7`）并合入 main（`15bd86d`），恢复全部 33 条路由的 `TypedResponse` 推导；②前端接入页头服务状态、生成等待卡与右侧「运行观测」（`0cb0647`）；③全站语义类迁移、清除 `!important`、统一动效 token 与弹窗/折叠过渡（`108860a`），并完成浏览器实测、真实截图与文档回写。全量 1165 项测试通过（1 项原容器外部 golden 在本机缺失跳过）、typecheck/build/lint/production-smoke 全绿。#73 模型取消传播与 #74 RPC/构建硬化现已具备 #15 已提交基线，可独立排期。#28/#29 与长篇质量评估保持后置。默认仅本地交付，未 push、未建 PR、未关闭票据。
 > 分工：词汇表看 CONTEXT.md；数据模型看 docs/schema.md；每票工程上下文看 docs/wiki/NNN-*.md；完成闸门看 docs/agents/ticket-completion-checklist.md；本文件只管「项目现在到哪了、下一步是什么、哪些决策不能丢」。消费或更新 Wiki 时使用 `.claude/skills/agent4novel-wiki/SKILL.md`。
 
 ## Primary Request and Intent
@@ -16,7 +16,7 @@
 
 ## 当前里程碑与验证边界
 
-此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。通用任意历史全文和浏览器历史协议未新增；#21 仅新增按精确 ID/version 读取 Beat/Prose 历史版本。当前第二期的范围、顺序和非目标集中在 [第二期路线](./plans/mvp-phase2-roadmap.md)。#21 的实现、CI、远端 main 和 issue close 已完成；#18 只完成设计，不提供冲突检测代码能力；#17 已由 [PR65](https://github.com/12bitsD/agent4novel/pull/65) 合入并关闭，当前下一票为尚未获 Human 实施确认的 #15 技术整理。#67 治理的本地交付入口为 Wiki068-072；#73 模型取消与 #74 RPC/构建硬化仍需等 #15 形成已提交基线。
+此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入；2026-11-27 的服务状态、运行观测、语义类与动效接续上下文亦记录于 Wiki049，RPC 基线合并见 [Wiki015](./wiki/015-hono-rpc.md)。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效；打开/浏览作品仍只发一次 `GET /works/:id`，「运行观测」首次展开才按需读取 `/telemetry`。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。#67 治理与 #75 已在 main；#73 模型取消与 #74 RPC/构建硬化可在 `feat/frontend-integration-polish` 的 #15 基线上独立实施，不在本轮前端任务中夹带。
 
 **本机 MVP 已发布，整体验证与边界从 [Wiki001](./wiki/001-mvp-acceptance.md) 进入。** 2026-10-03 回读 #1 及 #6/#19/#9/#33/#7/#8 均已关闭，对应 PR 均已合并；[PR40](https://github.com/12bitsD/agent4novel/pull/40) 对应源提交的 CI 与 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/36727036119) 均成功。文档 #41/PR42、修复 #43/PR44 与视觉 #35/PR45 也已关闭/合并；#47/#49 的后续交接分别见 Wiki047 与 Wiki049。#35 的 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/37100590655/attempts/2) 最终成功；其首轮 SQLite 并发初始化失败由 #46 独立跟踪，重试通过不表示该竞争已修复。关闭记录证明交付状态，不能消除未来新发现。
 

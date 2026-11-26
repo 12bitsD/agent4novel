@@ -35,6 +35,7 @@
 - **Review and continuation:** Review, edit and rewrite chapter by chapter, with history retained and an explicit choice to start the next chapter.
 - **Writing configuration:** Configure style, genre, payoff, models and generation parameters, with optional Prompt and Skill guidance files.
 - **Bad examples:** Mark prose selections and add notes, preserving the original text and version for later review.
+- **Service status and diagnostics:** The header shows local connectivity and demo/live mode; while generating, the page shows elapsed wait time, and the inspector's "运行观测" panel shows per-step latency, token usage, error categories and trace IDs (kept in process memory and cleared on restart).
 - **Local storage:** Keep works, artifact versions, configuration and uploaded files on your computer, with restart recovery and backup support.
 
 <a id="quick-start"></a>
