@@ -3,6 +3,7 @@ import Bookcase from './pages/Bookcase.js'
 import Entry from './pages/Entry.js'
 import Workspace from './pages/Workspace.js'
 import ThemeControl from './ThemeControl.js'
+import { ServiceStatusPill, ServiceStatusProvider } from './ServiceStatus.js'
 
 type View = { name: 'bookcase' } | { name: 'entry' } | { name: 'workspace'; workId: string; chapter?: number }
 
@@ -43,9 +44,11 @@ export default function App() {
       onOpen={(workId) => navigate({ name: 'workspace', workId })}
     />
   )
-  return <div className="app-shell">
-    <a className="skip-link" href="#main-content">跳到主要内容</a>
-    <header className="app-header"><span className="brand">agent4novel</span><span className="brand-note">中文小说 · 写作工作台</span><ThemeControl /></header>
-    <div id="main-content" tabIndex={-1}>{page}</div>
-  </div>
+  return <ServiceStatusProvider>
+    <div className="app-shell">
+      <a className="skip-link" href="#main-content">跳到主要内容</a>
+      <header className="app-header"><span className="brand">agent4novel</span><span className="brand-note">中文小说 · 写作工作台</span><ServiceStatusPill /><ThemeControl /></header>
+      <div id="main-content" tabIndex={-1}>{page}</div>
+    </div>
+  </ServiceStatusProvider>
 }

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { captionContentSchema, creativeContentSchema, outlineContentSchema, settingArtifactSchema, beatArtifactSchema, proseArtifactSchema } from '@agent4novel/contracts'
-import type { CaptionContent, CreativeContent, OutlineContent, WorkView, BeatVariantSelectionRequest } from '@agent4novel/contracts'
+import type { CaptionContent, CreativeContent, OutlineContent, WorkView, BeatVariantSelectionRequest, LlmTelemetry } from '@agent4novel/contracts'
 import { advance, getWork, startChapter, type StartChapterRequest } from '../api.js'
 import { chapterActions, chapterLabel } from '../chapter-view.js'
 import ReferenceMaterials from './ReferenceMaterials.js'
@@ -19,6 +19,10 @@ import { initProseReview, isProseDirty, reduceProseReview, type ProseReviewState
 import { postProseCommand } from '../prose-api.js'
 import AuthorConfigPanel from './AuthorConfigPanel.js'
 import WorkShell from '../WorkShell.js'
+import GenerationStatus from '../GenerationStatus.js'
+import ObservabilityPanel from '../ObservabilityPanel.js'
+import { explainFailure } from '../stability.js'
+import { useOptionalServiceStatus } from '../ServiceStatus.js'
 
 // Workspace 只渲染 server 读模型(workflowState/allowedActions 来自 GET /works/:id 同快照),
 // 不在前端重建状态机。当前章生成/重试走 advance，开始下一章走独立条件请求。
@@ -54,6 +58,9 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
   const [work, setWork] = useState<WorkView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
+  const [generationStartedAt, setGenerationStartedAt] = useState(0)
+  const [recentTelemetry, setRecentTelemetry] = useState<LlmTelemetry[]>([])
+  const service = useOptionalServiceStatus()
   const [generationUncertain, setGenerationUncertain] = useState(false)
   const uncertainGeneration = useRef<{ kind: string; chapter?: number } | null>(null)
   const [generationStep, setGenerationStep] = useState<string | null>(null)
@@ -138,13 +145,17 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     try {
       const view = await getWork(workId)
       if (!mounted.current || sequence !== readSequence.current || view.id !== workId) return null
+      service?.reportHealthy()
       return acceptWork(view) ? view : null
     } catch {
-      if (mounted.current && sequence === readSequence.current) setError(uncertainGeneration.current
-        ? '生成结果尚未确认，读取作品失败，请重试核对。' : '读取作品失败，请重试。')
+      if (mounted.current && sequence === readSequence.current) {
+        service?.reportFailure()
+        setError(uncertainGeneration.current
+          ? '生成结果尚未确认，读取作品失败，请重试核对。' : '读取作品失败，请重试。')
+      }
       return null
     }
-  }, [workId, acceptWork])
+  }, [workId, acceptWork, service?.reportHealthy, service?.reportFailure])
 
   useEffect(() => {
     mounted.current = true
@@ -179,22 +190,33 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     }
     generationBusy.current = true
     setGenerationStep(stepId)
+    setGenerationStartedAt(Date.now())
     setError(null)
     setGenerating(true)
     try {
       const outcome = await advance(workId)
       if (!mounted.current) return
+      service?.reportHealthy()
+      if (outcome.telemetry.length > 0) setRecentTelemetry(outcome.telemetry)
       if (outcome.kind === 'failed' && (outcome.beatCommand?.writeOutcome === 'unknown' || outcome.proseCommand?.writeOutcome === 'unknown')) {
         markUnknown()
       } else if (outcome.kind === 'failed') {
-        setError(`生成失败(${outcome.code})${outcome.retryable ? ',可重试' : ''}${outcome.inputBudget ? `；完整输入 ${outcome.inputBudget.actualLength} / ${outcome.inputBudget.limit} 字符，未调用模型。请缩减输入或检查模型配置。` : ''}`)
+        const lastCall = outcome.telemetry.at(-1)
+        const explanation = explainFailure({
+          code: outcome.code,
+          retryable: outcome.retryable,
+          telemetryError: lastCall?.error,
+          finishReason: lastCall?.finishReason,
+          ...(outcome.inputBudget ? { inputBudget: outcome.inputBudget } : {}),
+        })
+        setError(`${explanation.headline}：${explanation.detail}${explanation.action}（错误码：${explanation.code}）`)
       }
       await refresh()
     } catch (error) {
       if (mounted.current) {
         const status = (error as { status?: number }).status
         if (status !== undefined && status >= 400 && status < 500) setError('本次生成请求被拒绝，请核对作品后重试。')
-        else markUnknown()
+        else { service?.reportFailure(); markUnknown() }
         await refresh()
       }
     } finally {
@@ -380,11 +402,16 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     try {
       const outcome = await startChapter(workId, request)
       if (!mounted.current) return
+      service?.reportHealthy()
+      if (outcome.telemetry.length > 0) setRecentTelemetry(outcome.telemetry)
       const unknown = outcome.kind === 'failed' && (startUncertain || outcome.beatCommand?.writeOutcome === 'unknown')
       setStartUncertain(unknown)
       if (!unknown) frozenStart.current = null
       if (unknown) setError('开始下一章的结果尚未确认。可核对服务器，或重试同一份开始请求。')
-      else if (outcome.kind === 'failed') setError(`下一章生成失败（${outcome.code}）${outcome.retryable ? '，可重试。' : '，请核对作品后重试。'}`)
+      else if (outcome.kind === 'failed') {
+        const explanation = explainFailure({ code: outcome.code, retryable: outcome.retryable })
+        setError(`${explanation.headline}：${explanation.detail}${explanation.action}（错误码：${explanation.code}）`)
+      }
       const view = await refresh()
       openStartedChapter(view, request.chapter)
     } catch (error) {
@@ -504,7 +531,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
         </button>
       )}
       {state === 'generating' && (
-        <p style={{ color: 'var(--ink-2)' }}>正在生成{stepLabel}……</p>
+        <GenerationStatus label={stepLabel} startedAt={generationStartedAt} />
       )}
 
       {showPoster && creativeArtifact && (
@@ -564,6 +591,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
         {configOpen && <div id="author-config-content" hidden={!configExpanded}><AuthorConfigPanel workId={workId} onGuard={updateConfigGuard} /></div>}
         {!configExpanded && (configGuard.dirty || configGuard.locked) && <p className="setting-notice" role="status">配置{configGuard.locked ? '结果尚未确认' : '有未保存的修改'}。请展开处理。</p>}
       </section>}
+      {work && <ObservabilityPanel workId={workId} inlineTelemetry={recentTelemetry} />}
       {work && <ReferenceMaterials key={chapter} work={work} chapter={chapter} hiddenKinds={[
         ...(!showPoster && !showOutline && !showSetting && !showBeat && !showProse ? ['seed'] : []),
         ...(showPoster ? ['creative', 'caption'] : []), ...(showOutline ? ['outline'] : []), ...(showSetting ? ['setting'] : []), ...(showBeat ? ['beat'] : []),
