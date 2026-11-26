@@ -4,7 +4,7 @@ import type { CaptionContent, CreativeContent, OutlineContent, WorkView, BeatVar
 import { advance, getWork, startChapter, type StartChapterRequest } from '../api.js'
 import { chapterActions, chapterLabel } from '../chapter-view.js'
 import ReferenceMaterials from './ReferenceMaterials.js'
-import { btnPrimary, btnSecondary, cardStyle } from '../ui.js'
+import { btnCompactClass, btnPrimaryClass, btnSecondaryClass } from '../ui.js'
 import CreativePoster from './CreativePoster.js'
 import OutlineReview from './OutlineReview.js'
 import SettingReview from './SettingReview.js'
@@ -491,7 +491,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       <button
         disabled={navigationLocked}
         onClick={() => { if (materialGuardRef.current.creative.locked || materialGuardRef.current.outline.locked) return; if (dirty || materialGuardRef.current.creative.dirty || materialGuardRef.current.outline.dirty) setLeaving(true); else if (!navigated.current) { navigated.current = true; onBack() } }}
-        style={{ ...btnSecondary, padding: '4px 10px', minHeight: 'var(--compact-control-height)', fontSize: 13, marginBottom: 16 }}
+        className={btnCompactClass} style={{ marginBottom: 16 }}
       >
         ← 返回书架
       </button>
@@ -502,7 +502,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
         <nav aria-label="章节目录" className="chapter-directory">
         <div className="setting-actions">{work.chapters.map(item => <button type="button" key={item.chapter}
           data-chapter={item.chapter} aria-current={item.chapter === chapter ? 'page' : undefined}
-          disabled={navigationLocked} onClick={() => chooseChapter(item.chapter)} style={btnSecondary}>
+          disabled={navigationLocked} onClick={() => chooseChapter(item.chapter)}>
           <span className="chapter-label">{chapterLabel(item.chapter)} · {item.title}</span>
           <span className="chapter-status">{item.proseStatus === 'approved' ? '已通过' : item.proseStatus === 'pending' ? '正文待通过' : item.beatStatus === 'pending' ? '章纲待通过' : '待生成正文'}
           {item.chapter === work.currentChapter ? '（当前章）' : ''}{item.needsContinuityReview ? ' · 待检查衔接' : ''}</span>
@@ -516,17 +516,17 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       {work && !showPoster && !showOutline && !showSetting && !showBeat && !showProse && <div className="stage-heading"><span className="eyebrow">{showBeat ? `${chapterLabel(chapter)} · 章纲` : showSetting ? '全书 · 设定' : showOutline ? '全书 · 大纲' : showPoster ? '全书 · 创意稿' : '创作起点'}</span><span className="stage-state">{generating ? '正在生成' : isCurrentChapter ? '当前创作' : '历史阅读'}</span></div>}
       {chapterSummary?.needsContinuityReview && <p className="setting-notice" role="status">前章正文已修改，请检查本章衔接。后续章节已保留，不会自动重写。</p>}
       {error && <p className="setting-notice" role="alert">{error}</p>}
-      {error && <button type="button" style={btnSecondary} onClick={() => void (startUncertain ? confirmStart() : refresh())}>刷新作品</button>}
+      {error && <button type="button" className={btnSecondaryClass} onClick={() => void (startUncertain ? confirmStart() : refresh())}>刷新作品</button>}
 
       {work && !showPoster && !showOutline && !showSetting && !showBeat && !showProse && (
-        <section style={{ ...cardStyle, marginBottom: 16, background: 'var(--bg-sunken)' }}>
+        <section className="card card-sunken" style={{ marginBottom: 16 }}>
           <strong style={{ color: 'var(--ink-2)' }}>脑洞（seed）</strong>
           <p style={{ whiteSpace: 'pre-wrap' }}>{work.seed}</p>
         </section>
       )}
 
       {isCurrentChapter && (state === 'ready-to-generate' || state === 'failed') && work?.allowedActions.includes('generate') && (
-        <button onClick={() => void generate()} disabled={generating || generationUncertain || retainLegacy} style={btnPrimary}>
+        <button onClick={() => void generate()} disabled={generating || generationUncertain || retainLegacy} className={btnPrimaryClass}>
           {state === 'failed' ? `重试生成${stepLabel}` : `生成${stepLabel}`}
         </button>
       )}
@@ -573,9 +573,9 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       {showProse && prose && <ProseReview title={beat?.baseline.content.title ?? chapterLabel(chapter)} state={prose} onAction={proseAction}
         contextLabel={starting || generating ? '正在生成' : isCurrentChapter ? '当前创作' : '历史阅读'}
         primaryAction={(actions.includes('start-next-chapter') || startUncertain || actions.includes('regenerate-chapter') || actions.includes('regenerate-chapter-prose')) && <div className="prose-next-action">
-          {actions.includes('regenerate-chapter') && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
-          {actions.includes('regenerate-chapter-prose') && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
-          {(actions.includes('start-next-chapter') || startUncertain) && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose) || badExampleGuard.dirty || configGuard.dirty || configGuard.locked} onClick={() => void beginNextChapter()}>
+          {actions.includes('regenerate-chapter') && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
+          {actions.includes('regenerate-chapter-prose') && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
+          {(actions.includes('start-next-chapter') || startUncertain) && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose) || badExampleGuard.dirty || configGuard.dirty || configGuard.locked} onClick={() => void beginNextChapter()}>
             {starting ? '正在生成下一章章纲…' : startUncertain ? '重试开始下一章' : '开始下一章'}
           </button>}
           <p className="setting-muted prose-action-hint">{(actions.includes('start-next-chapter') || startUncertain) ? '先生成下一章章纲。' : ''}{(actions.includes('regenerate-chapter') || actions.includes('regenerate-chapter-prose')) ? '章节重生不会自动修改后续章节；新章纲和新正文仍需分别通过。' : ''}{isProseDirty(prose) ? '请先保存并确认本章修改。' : ''}{badExampleGuard.dirty ? '请先标记坏例或清除选段和备注。' : ''}{configGuard.dirty || configGuard.locked ? '请先保存配置、加载服务器配置或核对原请求。' : ''}</p>
@@ -587,7 +587,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       </section>
       <aside className="work-inspector" aria-label="创作辅助">
       {work && <section className="config-section"><h2 className="section-heading">创作设置</h2><p className="setting-muted">配置保存后用于新的生成。现有内容不会自动改写。</p>
-        <button type="button" style={btnSecondary} aria-expanded={configExpanded} aria-controls="author-config-content" onClick={() => { setConfigOpen(true); setConfigExpanded(value => !value) }}>Agent 配置</button>
+        <button type="button" className={btnSecondaryClass} aria-expanded={configExpanded} aria-controls="author-config-content" onClick={() => { setConfigOpen(true); setConfigExpanded(value => !value) }}>Agent 配置</button>
         {configOpen && <div id="author-config-content" hidden={!configExpanded}><AuthorConfigPanel workId={workId} onGuard={updateConfigGuard} /></div>}
         {!configExpanded && (configGuard.dirty || configGuard.locked) && <p className="setting-notice" role="status">配置{configGuard.locked ? '结果尚未确认' : '有未保存的修改'}。请展开处理。</p>}
       </section>}
