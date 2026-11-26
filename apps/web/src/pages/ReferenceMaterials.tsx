@@ -4,7 +4,6 @@ import type { WorkView } from '@agent4novel/contracts'
 import { initBeatReview } from '../beat-review.js'
 import { initSettingReview } from '../setting-review.js'
 import MaterialFrame from '../MaterialFrame.js'
-import { btnSecondary } from '../ui.js'
 import BeatReview from './BeatReview.js'
 import CreativePoster from './CreativePoster.js'
 import OutlineReview from './OutlineReview.js'
@@ -29,7 +28,7 @@ export default function ReferenceMaterials({ work, chapter, hiddenKinds }: { wor
     .filter(item => item.exists && !hiddenKinds.includes(item.kind))
   return <section aria-label="创作资料" className="reference-materials">
     <h2 className="section-heading">创作资料 <span className="setting-muted">· 当前已通过内容</span></h2>
-    <div className="setting-actions reference-links">{items.map(item => <button type="button" key={item.kind} style={btnSecondary}
+    <div className="setting-actions reference-links">{items.map(item => <button type="button" key={item.kind}
       aria-controls={bodyId} aria-expanded={open === item.kind} onClick={() => setOpen(open === item.kind ? null : item.kind)}>{item.label}</button>)}</div>
     <div className="reference-body" id={bodyId}>
     {open === 'seed' && <p className="source-text">{work.seed}</p>}
