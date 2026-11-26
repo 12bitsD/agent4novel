@@ -23,16 +23,17 @@ export type AppDeps = {
   badExamples?: BadExampleRepository
 }
 
-export function createApp(deps: AppDeps): Hono {
+export function createApp(deps: AppDeps) {
   const app = new Hono()
   app.onError((_error, c) => responseUnavailable(c))
   app.notFound(c => c.json({ code: 'not-found', message: 'route not found', retryable: false }, 404))
-  app.get('/api/config', (c) => contractJson(c, appConfigSchema, deps.meta))
-  app.get('/api/health', (c) => contractJson(c, healthSchema, { status: 'ok' }))
-  app.route('/', worksRoutes(deps))
-  app.route('/', settingExtensionRoutes(deps.store))
-  if (deps.authorConfig) app.route('/', authorConfigRoutes(deps.authorConfig))
-  if (deps.badExamples) app.route('/', badExampleRoutes(deps.badExamples))
+  const api = app
+    .get('/api/config', (c) => contractJson(c, appConfigSchema, deps.meta))
+    .get('/api/health', (c) => contractJson(c, healthSchema, { status: 'ok' }))
+    .route('/', worksRoutes(deps))
+    .route('/', settingExtensionRoutes(deps.store))
+  const withAuthorConfig = deps.authorConfig ? api.route('/', authorConfigRoutes(deps.authorConfig)) : api
+  const withBadExamples = deps.badExamples ? withAuthorConfig.route('/', badExampleRoutes(deps.badExamples)) : withAuthorConfig
   if (deps.webRoot) app.use('*', staticWeb(deps.webRoot))
-  return app
+  return withBadExamples
 }

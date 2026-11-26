@@ -1,7 +1,8 @@
-import { Hono } from 'hono'
+import { Hono, type Context } from 'hono'
+import { typedJson } from '../rpc-input.js'
 import { z } from 'zod'
 import {
-  apiErrorSchema, settingLimits, settingExtensionActionRequestSchema, settingExtensionProposeRequestSchema,
+  apiErrorSchema, type SettingExtensionProposeRequest, type SettingExtensionActionRequest, settingLimits, settingExtensionActionRequestSchema, settingExtensionProposeRequestSchema,
   settingExtensionReceiptSchema, settingExtensionResourceSchema,
 } from '@agent4novel/contracts'
 import type { ContentfulStatusCode } from 'hono/utils/http-status'
@@ -19,10 +20,10 @@ const invalid = { code: 'invalid-input', message: 'invalid setting extension req
 const pathSchema = z.object({ workId: z.string().min(1), requestId: z.string().uuid() }).strict()
 const actionPathSchema = pathSchema
 
-export function settingExtensionRoutes(store: WorkStore): Hono {
+export function settingExtensionRoutes(store: WorkStore) {
   const app = new Hono()
   app.onError((_error, c) => responseUnavailable(c))
-  app.get('/api/works/:id/setting-extensions/:requestId', c => {
+  const routes1 = app.get('/api/works/:id/setting-extensions/:requestId', c => {
     const path = pathSchema.safeParse({ workId: c.req.param('id'), requestId: c.req.param('requestId') })
     if (!path.success) return contractJson(c, apiErrorSchema, invalid, 400)
     try { return contractJson(c, settingExtensionResourceSchema, store.getSettingExtension(path.data.workId, path.data.requestId)) }
@@ -32,12 +33,7 @@ export function settingExtensionRoutes(store: WorkStore): Hono {
       return responseUnavailable(c)
     }
   })
-  const paths = {
-    propose: '/api/works/:id/setting-extensions',
-    approve: '/api/works/:id/setting-extensions/:requestId/approve',
-    cancel: '/api/works/:id/setting-extensions/:requestId/cancel',
-  } as const
-  for (const operation of ['propose', 'approve', 'cancel'] as const) app.post(paths[operation], async c => {
+  const extensionHandler = <Operation extends 'propose' | 'approve' | 'cancel'>(operation: Operation) => async (c: Context<{}, '/api/works/:id/setting-extensions/:requestId', { in: { json: Operation extends 'propose' ? SettingExtensionProposeRequest : SettingExtensionActionRequest }; out: { json: Operation extends 'propose' ? SettingExtensionProposeRequest : SettingExtensionActionRequest } }>) => {
     const workId = c.req.param('id')
     // Validate action path syntax before reading any proposal state. This keeps
     // malformed/unknown paths from being masked by a later lookup error.
@@ -89,6 +85,10 @@ export function settingExtensionRoutes(store: WorkStore): Hono {
       // Never fabricate not-committed; callers resolve uncertainty via GET only.
       return responseUnavailable(c)
     }
-  })
-  return app
+  }
+  const routes2 = routes1
+    .post('/api/works/:id/setting-extensions', typedJson(settingExtensionProposeRequestSchema), extensionHandler('propose'))
+    .post('/api/works/:id/setting-extensions/:requestId/approve', typedJson(settingExtensionActionRequestSchema), extensionHandler('approve'))
+    .post('/api/works/:id/setting-extensions/:requestId/cancel', typedJson(settingExtensionActionRequestSchema), extensionHandler('cancel'))
+  return routes2
 }
