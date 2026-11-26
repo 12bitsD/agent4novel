@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto'
-import { readFileSync } from 'node:fs'
+import { existsSync, readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 import type { JsonValue } from '@agent4novel/contracts'
 import { createApp } from '../src/app.js'
@@ -93,7 +93,7 @@ function expectGoldenBody(expected: unknown, actual: unknown, workId: string, bi
 }
 
 describe('immutable #17 setting-extension golden replay', () => {
-  it('replays every protected vector without a second canonical write', async () => {
+  it.runIf(existsSync(goldenPath))('replays every protected vector without a second canonical write', async () => {
     const golden = readGolden()
     expect(golden.goldenVersion).toBe('#17-setting-extension-wire-golden-r1')
     expect(golden.routes.map(route => route.id)).toEqual([

@@ -109,6 +109,14 @@ Web 端需要获得生产 API 的路径、参数和返回类型，但不能依�
 
 ## 上下文演进
 
+### 2026-11-26 — 合入 main 后端治理基线并恢复 TypedResponse 推导
+
+- **触发证据**：`main`（`b482d62`）已合入 #68–#72 后端治理与 #75 逻辑简化/ESLint；#15 原候选停在 `c060be4`（已封存于 `backup/hono-rpc-r3` `a6edbe7`）。`main` 将路由拆为 `void registerXxx(app: Hono)` 并给 helper 标注显式 `: Response` / `: Promise<Response>`，导致 `RouteSchema` 为空、`c.json()` 的 `TypedResponse` 被擦除，`hc` 返回 `ClientResponse<{}, StatusCode, string>`。
+- **原假设**：只需机械合并路由文件即可同时保留简化结构与 RPC 类型。
+- **决定**：保留 `main` 的全部业务/校验 helper（`withRequest('demo'|'live')`、`historicalArtifactRequestSchema`、`handleCommand` 等）；各路由模块改为返回具体 `new Hono()` 链式子应用并由 `worksRoutes`/`createApp` 用 `.route()` 组合；移除路由 helper 上擦除类型的显式 `: Response` 注解，`handleCommand` 以独立泛型透传 `RejectOut | SuccessOut | FailOut`；历史产物路由用 `app.get(path, typedQuery(...), handler)`；`contractJson` 保持泛型状态码；`rpc-input`/`api.ts` 使用 `BlankEnv` 满足 ESLint。外部受保护 golden `/tmp/a4n-setting-extension-golden-r1.json` 仅存在于原 Linux 容器，本机缺失时 `it.runIf(existsSync(goldenPath))` 跳过，绝不伪造或重生成受保护文件。
+- **影响**：33 条路由的输入与输出状态码/JSON 类型完整恢复；REST/CLI/Agent wire 行为不变；`pnpm test`、`pnpm typecheck`、`pnpm build`、`pnpm lint` 与 `node scripts/production-smoke.mjs` 在本机通过。注意 `@agent4novel/server/api` 解析自 `dist/api/api.d.ts`，修改服务端路由后须先运行 `pnpm --filter @agent4novel/server build` 再验证前端类型。
+- **上下文处理**：`preserve` 原 Round 1–3 证据与受保护约束；`replace` 当前基线为 `feat/frontend-integration-polish` 合并提交；后续 #73/#74 仍按各自票面独立实施。
+
 ### 2026-10-11 — Round 1 失败收敛到可证明边界
 
 - **触发证据**：独立验收发现 declaration 发布边界、逐路由输入证明和完整 wire/golden 证据不足。

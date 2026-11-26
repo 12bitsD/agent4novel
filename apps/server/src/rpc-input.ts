@@ -1,4 +1,5 @@
 import type { MiddlewareHandler } from 'hono'
+import type { BlankEnv } from 'hono/types'
 import type { z } from 'zod'
 
 type JsonInput<T extends object> = {
@@ -12,7 +13,7 @@ type JsonInput<T extends object> = {
  * mapping; this middleware validates a clone and leaves the original stream
  * available to those handlers.
  */
-export function typedJson<T extends object, Path extends string = string>(schema: z.ZodType<T>): MiddlewareHandler<{}, Path, JsonInput<T>> {
+export function typedJson<T extends object, Path extends string = string>(schema: z.ZodType<T>): MiddlewareHandler<BlankEnv, Path, JsonInput<T>> {
   return async (c, next) => {
     try {
       const parsed = schema.safeParse(await c.req.raw.clone().json())
@@ -25,7 +26,7 @@ export function typedJson<T extends object, Path extends string = string>(schema
   }
 }
 
-export function typedQuery<T extends object, Path extends string = string>(schema: z.ZodType<T>): MiddlewareHandler<{}, Path, { in: { query: T }; out: { query: T } }> {
+export function typedQuery<T extends object, Path extends string = string>(schema: z.ZodType<T>): MiddlewareHandler<BlankEnv, Path, { in: { query: T }; out: { query: T } }> {
   return async (c, next) => {
     const parsed = schema.safeParse(c.req.queries())
     if (parsed.success) c.req.addValidatedData('query', parsed.data)

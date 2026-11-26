@@ -74,14 +74,13 @@ it('production constructor retains safe bounded busy diagnostics', () => {
 
 it('does not retry SQLITE_LOCKED as a busy condition', () => {
   const path = databasePath()
-  const db = open(path)
   const pragma = Database.prototype.pragma
   vi.spyOn(Database.prototype, 'pragma').mockImplementation(function (this: Database.Database, source, options) {
     if (source === 'foreign_keys = ON') throw Object.assign(new Error('locked'), { code: 'SQLITE_LOCKED' })
     return pragma.call(this, source, options)
   })
 
-  expect(() => initializeSqliteDatabase(db, { busyTimeoutMs: 1, maxAttempts: 20, retryDelayMs: 1 })).toThrow(expect.objectContaining({
+  expect(() => new SqliteStore(path)).toThrow(expect.objectContaining({
     stage: 'foreign_keys', sqliteCode: 'SQLITE_LOCKED', attempts: 1, retryable: false,
   }))
 })
@@ -99,13 +98,16 @@ it('does not retry a migration SQL error and leaves the transaction recoverable'
     return exec.call(this, source)
   })
 
-  expect(() => initializeSqliteDatabase(db, { busyTimeoutMs: 1, maxAttempts: 20, retryDelayMs: 1 })).toThrow(expect.objectContaining({
+  expect(() => new SqliteStore(path)).toThrow(expect.objectContaining({
     stage: 'schema', sqliteCode: 'SQLITE_ERROR', attempts: 1, retryable: false,
   }))
   expect(migrationAttempts).toBe(1)
   failure.mockRestore()
   initializeSqliteDatabase(db, { busyTimeoutMs: 1, maxAttempts: 2, retryDelayMs: 1 })
-  expect(db.pragma('user_version', { simple: true })).toBe(4)
+  const store = new SqliteStore(path)
+  resources.push(store)
+  expect(store.listWorks()).toEqual([])
+  expect(db.pragma('user_version', { simple: true })).toBe(5)
 })
 
 it('retries a controlled busy lock and completes the full initialization', () => {
@@ -116,7 +118,7 @@ it('retries a controlled busy lock and completes the full initialization', () =>
   initializeSqliteDatabase(contender, { busyTimeoutMs: 1, maxAttempts: 20, retryDelayMs: 5 })
 
   expect(observed).toEqual(['SQLITE_BUSY'])
-  expect(contender.pragma('user_version', { simple: true })).toBe(4)
+  expect(contender.pragma('user_version', { simple: true })).toBe(5)
   expect(contender.pragma('journal_mode', { simple: true })).toBe('wal')
   expect(contender.pragma('synchronous', { simple: true })).toBe(2)
   expect(contender.pragma('busy_timeout', { simple: true })).toBe(1)
@@ -144,11 +146,40 @@ it('keeps unsupported schema failures structured and safe', () => {
   db.exec("CREATE TABLE sentinel (value TEXT); INSERT INTO sentinel VALUES ('preserved'); PRAGMA user_version = 99")
 
   try {
-    initializeSqliteDatabase(db, { busyTimeoutMs: 1, maxAttempts: 5, retryDelayMs: 1 })
+    new SqliteStore(path)
   } catch (error) {
     expect(error).toMatchObject({ stage: 'schema', diagnosticCode: 'unsupported-schema', sqliteCode: null, attempts: 1, retryable: false })
     expect(String(error)).not.toContain(path)
   }
-  expect(() => initializeSqliteDatabase(db, { busyTimeoutMs: 1, maxAttempts: 5, retryDelayMs: 1 })).toThrow(UnsupportedDatabaseError)
+  expect(() => new SqliteStore(path)).toThrow(UnsupportedDatabaseError)
   expect(db.prepare('SELECT * FROM sentinel').all()).toEqual([{ value: 'preserved' }])
+})
+
+it('migrates an exact v4 database to v5 without changing stored work data', () => {
+  const path = databasePath()
+  const initial = new SqliteStore(path)
+  const work = initial.createWork({ seed: 'preserved seed', title: 'Preserved' })
+  initial.appendArtifact(work.id, 'caption', {
+    inputStage: '脑洞', summary: 'preserved', elements: [{ kind: '人物', content: 'data' }], gaps: [],
+  }, { humanStatus: 'approved' })
+  initial.appendArtifact(work.id, 'caption', {
+    inputStage: '脑洞', summary: 'second historical version', elements: [{ kind: '人物', content: 'data' }], gaps: [],
+  }, { humanStatus: 'approved' })
+  const before = initial.getWork(work.id)
+  initial.close()
+  const db = open(path)
+  const beforeRows = db.prepare('SELECT * FROM artifacts ORDER BY id').all()
+  expect(beforeRows).toHaveLength(2)
+  db.exec('DROP INDEX artifact_work_head; DROP INDEX agent_file_work; PRAGMA user_version = 4')
+  db.close()
+
+  const migrated = new SqliteStore(path)
+  resources.push(migrated)
+  expect(migrated.getWork(work.id)).toEqual(before)
+  expect(migrated.listWorks()).toEqual([{ id: work.id, title: 'Preserved', seedPreview: 'preserved seed', chapterCount: 0 }])
+  const check = open(path)
+  expect(check.pragma('user_version', { simple: true })).toBe(5)
+  expect(check.prepare('SELECT * FROM artifacts ORDER BY id').all()).toEqual(beforeRows)
+  const indexes = check.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN ('artifact_work_head', 'agent_file_work') ORDER BY name").all()
+  expect(indexes).toEqual([{ name: 'agent_file_work' }, { name: 'artifact_work_head' }])
 })

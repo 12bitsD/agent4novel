@@ -1,6 +1,6 @@
 # Handoff — agent4novel 会话接力快照
 
-> 用途：context compaction / 新会话接力。最后更新：2026-10-11。本机 MVP 已发布；#35/PR45、#47/PR48 与 #49/PR50 已关闭/合并（本轮 GitHub 回读）。当前进入 MVP 后第二期；#12、#20、#51、#46 已合并关闭。#60 Kimi provider 已合并关闭。#21 章节重生已完成：允许历史章重生，后续章保留并只提示连续性；#21/PR62 已合并关闭。#18 冲突设计已完成：Setting 前非阻断旁路、作者 disposition 和显式上下文。#17 设定扩展已按 Loop 完成并合入 main（PR65、CI 与 issue close 已回读）；剩余两个恶意持久 JSON 篡改硬化风险见 Wiki017，不是正常 HTTP 路径。下一步是先对齐 #15 Hono RPC 技术整理；实现尚未获 Human 确认。#28/#29 与长篇质量评估保持后置。
+> 用途：context compaction / 新会话接力。最后更新：2026-11-17。本机 MVP 已发布；#35/PR45、#47/PR48 与 #49/PR50 已关闭/合并（本轮 GitHub 回读）。当前进入 MVP 后第二期；#12、#20、#51、#46 已合并关闭。#60 Kimi provider 已合并关闭。#21 章节重生已完成：允许历史章重生，后续章保留并只提示连续性；#21/PR62 已合并关闭。#18 冲突设计已完成：Setting 前非阻断旁路、作者 disposition 和显式上下文。#17 设定扩展已按 Loop 完成并合入 main（PR65、CI 与 issue close 已回读）；原两个恶意持久 JSON 篡改硬化风险已由 #70 关闭，见 Wiki017/Wiki070。下一步是先对齐 #15 Hono RPC 技术整理；实现尚未获 Human 确认。#28/#29 与长篇质量评估保持后置。2026-11-13 起启动 #67 后端性能与稳定性治理：#68-#72 已在独立分支完成实现、定向回归、三轴审查和全量门禁；#75 后端逻辑简化已形成全量验证与独立复审候选；#73/#74 等 #15 基线固定。默认仅本地交付，不 push、不远端 merge、不关闭票据。
 > 分工：词汇表看 CONTEXT.md；数据模型看 docs/schema.md；每票工程上下文看 docs/wiki/NNN-*.md；完成闸门看 docs/agents/ticket-completion-checklist.md；本文件只管「项目现在到哪了、下一步是什么、哪些决策不能丢」。消费或更新 Wiki 时使用 `.claude/skills/agent4novel-wiki/SKILL.md`。
 
 ## Primary Request and Intent
@@ -16,7 +16,7 @@
 
 ## 当前里程碑与验证边界
 
-此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。通用任意历史全文和浏览器历史协议未新增；#21 仅新增按精确 ID/version 读取 Beat/Prose 历史版本。当前第二期的范围、顺序和非目标集中在 [第二期路线](./plans/mvp-phase2-roadmap.md)。#21 的实现、CI、远端 main 和 issue close 已完成；#18 只完成设计，不提供冲突检测代码能力；#17 已由 [PR65](https://github.com/12bitsD/agent4novel/pull/65) 合入并关闭，当前下一票为尚未获 Human 实施确认的 #15 技术整理。
+此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。通用任意历史全文和浏览器历史协议未新增；#21 仅新增按精确 ID/version 读取 Beat/Prose 历史版本。当前第二期的范围、顺序和非目标集中在 [第二期路线](./plans/mvp-phase2-roadmap.md)。#21 的实现、CI、远端 main 和 issue close 已完成；#18 只完成设计，不提供冲突检测代码能力；#17 已由 [PR65](https://github.com/12bitsD/agent4novel/pull/65) 合入并关闭，当前下一票为尚未获 Human 实施确认的 #15 技术整理。#67 治理的本地交付入口为 Wiki068-072；#73 模型取消与 #74 RPC/构建硬化仍需等 #15 形成已提交基线。
 
 **本机 MVP 已发布，整体验证与边界从 [Wiki001](./wiki/001-mvp-acceptance.md) 进入。** 2026-10-03 回读 #1 及 #6/#19/#9/#33/#7/#8 均已关闭，对应 PR 均已合并；[PR40](https://github.com/12bitsD/agent4novel/pull/40) 对应源提交的 CI 与 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/36727036119) 均成功。文档 #41/PR42、修复 #43/PR44 与视觉 #35/PR45 也已关闭/合并；#47/#49 的后续交接分别见 Wiki047 与 Wiki049。#35 的 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/37100590655/attempts/2) 最终成功；其首轮 SQLite 并发初始化失败由 #46 独立跟踪，重试通过不表示该竞争已修复。关闭记录证明交付状态，不能消除未来新发现。
 
@@ -103,7 +103,7 @@
 - LongCat 的 Responses 协议尚未接入；当前只对接其文档明确支持的 OpenAI-compatible Chat Completions。
 - LongCat 文档未保证 JSON Schema structured output；当前走 `json_object` + 本地 zod 校验。历史三步证据见 Wiki 016，Setting 新样例见 Wiki 013；成功样例不是上游协议保证。
 - #7已提供作者配置UI/API；旧Work.config只作revision0兼容来源，保存后以作者document为唯一编辑来源。全局凭据/启动配置仍见 [Wiki016](./wiki/016-model-runtime-provider-config.md)，文件/版本/操作快照见[Wiki007](./wiki/007-author-agent-config.md)。
-- run-step 不持久化实验账本、不自动跑上游，也不校验所供content是否来自作品最新版；成功只证明通过生产schema，raw模型输出和reasoning不对外返回。Beat/Prose后续章需显式提供恰好前一章的内容；CLI配置不会写回作品。
+- run-step 仅在显式指定 `--record-dir` 时创建不可覆盖的私有目录，按 `input.json`、`invocation.json`、`result.json`、`meta.json` 四文件记录单次运行；这不是作品级数据库。它也不自动跑上游、不校验所供 content 是否来自作品最新版；成功只证明通过生产 schema，raw 模型输出和 reasoning 仍不对外返回。Beat/Prose 后续章需显式提供恰好前一章的内容；CLI 配置不会写回作品。
 - #6 提供各章当前版本浏览；#21 增加按精确 artifact ID/version 读取 Beat/Prose 历史版本，不提供历史列表或回退。章纲当前 pending 版本比较仍归 #20。渐进展示/分段提炼等独立优化留 #12。
 - #5 专属版本比较归 #20，正文后回流与章节重生归 #21；本期只允许通过前整份章纲再生。上条 #6/#12 是旧的通用优化分工，不覆盖这次已确认拆分。
 - #5 已修复序号身份复用、共享原始错误日志和首次 Web advance 无限等待。2026-09-08 完整 production live smoke 两次卡在 Creative（截断／schema），不属于 Beat 成功证据；独立 Beat live 样例也是历史结果。#5 当次 fake/mock 回归通过；浏览器确认 pending 章纲及意见输入，原生刷新取消／确认受工具限制未验证，不能用 mounted 测试代替。证据边界统一见 Wiki 005。
@@ -135,6 +135,10 @@ CLI #25 已交付，无本票阻塞遗留；后续 CLI 结果/运行记录优化
 | #21 章节重生（已交付） | 历史章两阶段 beat/prose 重生；旧版本和后续章节保留；精确历史 GET 与连续性提示 | PR62 已合并关闭；TDD、双轴 review、CI 和远端完成评论见 [Wiki021](./wiki/021-chapter-regeneration.md) |
 | #18 冲突检测与作者澄清（设计已交付） | Setting 前非阻断 review note、作者 disposition、stale 和显式上下文 | 设计契约已固定；后续实现另行立票；不阻断 Setting、不增加 canonical Setting 字段 |
 | #17 设定演进（已交付） | append-only 扩展提案、原子审批、影响提示、版本输入引用与 SQLite v4 | PR65 已合并关闭；三轮 Loop、双轴 review、quality/container CI、远端 main 回读和完成评论见 [Wiki017](./wiki/017-setting-evolution.md)；不支持既有事实编辑/撤销/回退 |
+| #67 后端治理（本地实现完成） | #68 SQLite 读放大、#69 流水线恢复/快照、#70 扩展完整性、#71 runner 回收、#72 静态/生命周期 | 全量 test/typecheck/build 与 production/container smoke 通过；仅本地分支，未 push/远端 merge/关闭 |
+| #75 后端逻辑简化（本地候选已验证） | bits 0.3.2 治理后端/CLI；共享 observer、上游校验、HTTP 与 readback；后端 2,187 个调用均有极简注释；保持公开行为和性能操作计数 | 全量 test/typecheck/lint/build 与 production/container smoke 通过，bits 0 violations/0 warnings，Standards/Spec 无剩余发现；`style/bits-backend` 未提交、未 push/merge |
+| #73 模型取消（阻塞） | 断连 signal 贯通并释放生成锁，shutdown 复用取消入口 | 等 #15 和 #69 基线；未实施 |
+| #74 RPC/构建硬化（阻塞） | bounded body 单次读取、写路由限额、declaration Docker 输入与 staging 构建 | 等 #15 和 #73 基线；未实施，当前 RPC 候选问题已交接 #15 |
 | #15 Hono RPC 技术整理（待 Human 确认） | Web 通过 `hc<AppType>` 消除手写 DTO 漂移，REST 语义不变 | 受保护 Eval r0.2 已独立校准 PASS；实现前需 Human 确认，避免把技术整理扩成行为变化 |
 | #28/#29 扩展（第三期） | 设定查询工具循环、作品 Wiki 档案演进 | 当前均未实现，保持后置 |
 

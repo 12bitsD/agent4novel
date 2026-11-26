@@ -1,7 +1,7 @@
 import { hc } from 'hono/client'
 import type { AppType } from '@agent4novel/server/api'
 import type {
-  AgentFileUpload, ApproveRequest, AuthorConfigSave, BeatApproveRequest, BeatRegenerateRequest, BeatVariantSelectionRequest,
+  AgentFileUpload, AuthorConfigSave, BeatApproveRequest, BeatRegenerateRequest, BeatVariantSelectionRequest,
   CreativeDraftRequest, CreativeRegenerateRequest, SelectCreativeRequest, OutlineApprovalRequest, OutlineDraftRequest,
   ProseApproveRequest, ProseRegenerateRequest, ProseSaveRequest, SettingApproveRequest, SettingExtensionActionRequest,
   SettingExtensionProposeRequest, StartChapterRequest, WorkCreateRequest, BadExampleRequest,
@@ -80,7 +80,7 @@ type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false
 type Input<F> = F extends (...args: infer Args) => infer _Result
   ? Args extends [infer First, ...infer _Rest] ? First : never
   : never
-type NoInput = {} | undefined
+type NoInput = Record<string, never> | undefined
 type BadExampleWire = Omit<BadExampleRequest, 'note'> & { note?: string }
 type RpcClient = typeof client
 type Works = RpcClient['api']['works']
@@ -95,7 +95,6 @@ type AuthorConfig = Work['agent-config']
 type AgentFiles = Work['agent-files']
 type BadExamples = Work['bad-examples']
 type Extensions = Work['setting-extensions']
-type NoInputKeys<F> = keyof NonNullable<Input<F>>
 type _ConfigInput = Assert<Input<RpcClient['api']['config']['$get']> extends NoInput ? true : false>
 type _HealthInput = Assert<Input<RpcClient['api']['health']['$get']> extends NoInput ? true : false>
 type _WorksListInput = Assert<Input<Works['$get']> extends NoInput ? true : false>
