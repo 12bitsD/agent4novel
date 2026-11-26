@@ -3,10 +3,12 @@ import type {
   Artifact, ArtifactKind, AdvanceOutcomeDto, CreativeContent, OutlineDraft,
   Work, WorkSummary, WorkView, StartChapterRequest, WorkCreateRequest,
   CreativeDraftRequest, SelectCreativeRequest, OutlineDraftRequest, ApproveRequest, CreativeRegenerateRequest, HttpError,
+  DiagnosticQuery, DiagnosticResponse,
 } from '@agent4novel/contracts'
 import {
   advanceOutcomeDtoSchema, workViewSchema, workSchema, workListResponseSchema,
   artifactSchema, pipelineStateSchema, appConfigSchema, httpErrorSchema, matchesStartChapterResponse,
+  healthSchema, diagnosticQuerySchema, diagnosticResponseSchema,
 } from '@agent4novel/contracts'
 import { withDeadline } from './request-deadline.js'
 import { badExampleRequestSchema, badExampleSchema, badExamplePageSchema, badExampleQuerySchema, matchesBadExample,
@@ -178,4 +180,19 @@ export async function approveOutline(workId: string, input: OutlineApprovalReque
   const url = `${configBase(workId)}/artifacts/outline/approve`
   const body = await withDeadline(30_000, signal => request(rpcClient.api.works[':id'].artifacts.outline.approve.$post({ param: { id: encodedParam(workId) }, json: frozen }, rpcOptions(signal)), url, 'POST', error => !('command' in error)))
   return validate(outlineApprovalResponseSchema, body, result => matchesOutlineApprovalResponse(workId, frozen, result), true)
+}
+
+export async function getHealth(): Promise<{ status: 'ok' }> {
+  return withDeadline(3_000, async signal => validate(healthSchema,
+    await request(rpcClient.api.health.$get(undefined, rpcOptions(signal)), '/api/health')))
+}
+
+export async function getWorkDiagnostics(workId: string, query: DiagnosticQuery = {}): Promise<DiagnosticResponse> {
+  const parsedQuery = diagnosticQuerySchema.parse(query)
+  const url = `${configBase(workId)}/telemetry`
+  return withDeadline(10_000, async signal => validate(diagnosticResponseSchema,
+    await request(rpcClient.api.works[':id'].telemetry.$get({
+      param: { id: encodedParam(workId) }, query: parsedQuery,
+    }, rpcOptions(signal)), url),
+    result => result.workId === workId))
 }

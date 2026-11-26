@@ -5,6 +5,7 @@ import type { AppConfig } from '../api.js'
 import { ACCEPTED_FILE_TYPES, parseFile } from '../file-parser.js'
 import { btnPrimary, btnSecondary, fieldStyle } from '../ui.js'
 import { ConfirmDialog } from '../ConfirmDialog.js'
+import { useOptionalServiceStatus } from '../ServiceStatus.js'
 
 const mainFieldStyle: React.CSSProperties = { ...fieldStyle, padding: 12, fontSize: 15 }
 
@@ -49,11 +50,16 @@ export default function Entry({
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
 
+  const service = useOptionalServiceStatus()
   useEffect(() => {
+    if (service) {
+      if (service.config) setConfig(service.config)
+      return
+    }
     getConfig()
       .then(value => { if (active.current && !navigated.current) setConfig(value) })
       .catch(() => {})
-  }, [])
+  }, [service, service?.config])
 
   const cancelFileReception = () => {
     parseEpoch.current++; pendingFiles.current = 0

@@ -14,7 +14,11 @@ const work = { id: 'chapter-work', title: '可重入章节', seed: '脑洞', con
 it.each(['1', '99'])('restores the addressed chapter %s and keeps subsequent selection reloadable without generation', async input => {
   const oldUrl = window.location.href
   window.history.replaceState(null, '', `?work=chapter-work&chapter=${input}`)
-  const calls = vi.fn(async () => new Response(JSON.stringify(work)))
+  const calls = vi.fn(async (url: string) => {
+    if (url === '/api/health') return Response.json({ status: 'ok' })
+    if (url === '/api/config') return Response.json({ demo: true })
+    return new Response(JSON.stringify(work))
+  })
   vi.stubGlobal('fetch', calls); vi.stubGlobal('IS_REACT_ACT_ENVIRONMENT', true)
   const host = document.createElement('div'); document.body.append(host); const root = createRoot(host)
   try {
@@ -26,7 +30,7 @@ it.each(['1', '99'])('restores the addressed chapter %s and keeps subsequent sel
     await act(async () => root.render(<App key="reload" />))
     expect(host.textContent).toContain('第 2 章已保存正文')
     expect(host.textContent).not.toContain('第 1 章已保存正文')
-    expect(calls.mock.calls.every(([url]: unknown[]) => url === '/api/works/chapter-work')).toBe(true)
+    expect(calls.mock.calls.every(([url]: unknown[]) => ['/api/works/chapter-work', '/api/health', '/api/config'].includes(String(url)))).toBe(true)
   } finally {
     await act(async () => root.unmount()); host.remove(); vi.unstubAllGlobals(); window.history.replaceState(null, '', oldUrl)
   }
