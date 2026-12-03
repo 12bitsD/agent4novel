@@ -13,7 +13,7 @@
 | **INV-01** | 桶地址合法：`caption/creative/outline/setting` 无 `chapter`；`beat/prose` 必须带正安全整数 `chapter`；版本号为正安全整数 | `apps/server/src/store/invariants.ts` `assertBucketAddress`；`sqlite-schema.ts` CHECK | 产物错绑章节或版本回退 |
 | **INV-02** | 版本严格单调且历史不可变：`append`/`save` 追加 `version+1` 与新 UUID；`finalize` 保持同 id/version；历史版本永不被后续写入改写 | `sqlite-store.ts` `appendArtifact` / `saveArtifact` / `finalizeArtifact`；部分唯一索引 | 历史证据丢失、A/B 比较错乱 |
 | **INV-03** | 已通过 `beat`/`setting` 不可原地修改：不提供通过后编辑或退回 pending；更新只能追加新版本 | `invariants.ts` `assertDirectStatusAllowed`；专用 finalize | 已写入正文的基准事实被静默篡改 |
-| **INV-04** | 创意稿单方向消费守卫：`outline`/`setting` 生成与提交时，`creative` 必须 `approved` 且 `directions.length === 1` | `consume-guards.ts` `creative` guard；`selectCreativeDirection` | 多方向歧义输入污染大纲 |
+| **INV-04** | 创意稿单方向消费守卫：`outline`/`setting` 每次生成与提交时，其记录的 `creative` 输入版本必须 `approved` 且 `directions.length === 1`（后续上游重编不改写历史下游快照） | `consume-guards.ts` `creative` guard；`selectCreativeDirection`；`runEntry` inputs | 多方向歧义输入污染大纲 |
 | **INV-05** | 正文审批保护：`approved` 正文必须非空；携带 `expectedHumanStatus: "pending"` 的迟到保存绝不能覆盖已 `approved` 的 head | `prose-review.ts` `reviewTarget`；`saveArtifact` 的 `expectedHumanStatus` | 审批前发出的自动保存覆盖作者刚通过的正文 |
 | **INV-06** | 专用定稿入口：`setting`/`beat`/`prose` 只能通过各自专用命令审批；通用 `setStatus`/`approve` 必须拒绝 | `invariants.ts` `assertDirectStatusAllowed`；`pipeline.approve` | 绕过内容校验与上游关卡检查直接放行 |
 | **INV-07** | 单作品生成互斥：同一作品同一时间至多一个生成/起章操作持有锁，成功/失败均在 `finally` 释放 | `pipeline.ts` `advancing` Set → 409 `advance-in-progress` | 并发 LLM 结果交错提交、版本空洞 |
