@@ -390,13 +390,8 @@ function executeWorker(
   record: RecordRequest | undefined,
   timeoutMs?: number,
 ): Promise<string> {
-  const loader = new URL(
-    "../../server/node_modules/tsx/dist/loader.mjs",
-    import.meta.url,
-  ).href;
-  const worker = fileURLToPath(
-    new URL("../../server/src/step-lab-main.ts", import.meta.url),
-  );
+  const serverPyDir = fileURLToPath(new URL("../../server-py", import.meta.url));
+  const override = process.env.A4N_STEP_WORKER?.trim();
   const payload = JSON.stringify(request);
   if (Buffer.byteLength(payload) > FILE_BYTES) {
     throw new CliError(
@@ -405,9 +400,11 @@ function executeWorker(
     );
   }
   return new Promise<string>((resolve, reject) => {
-    const child = spawn(process.execPath, ["--import", loader, worker], {
-      stdio: ["pipe", "pipe", "pipe"],
-    });
+    const child = override
+      ? spawn(override, [], { stdio: ["pipe", "pipe", "pipe"], shell: true })
+      : spawn("uv", ["run", "--directory", serverPyDir, "python", "-m", "agent4novel_server.runner"], {
+          stdio: ["pipe", "pipe", "pipe"],
+        });
     // 初始化本次 worker 的独立输出与关闭状态。
     const context = createWorkerContext(
       child,

@@ -19,6 +19,10 @@ def test_fast_validators_match_jsonschema_on_valid_and_mutated_inputs() -> None:
     assert fast_valid("creativeContentSchema", {"directions": []}) is False
     assert fast_valid("proseContentSchema", {"text": "abc"}) is True
     assert fast_valid("proseContentSchema", {"text": 123}) is False
+    valid_edit = {"title": "", "goal": "", "writingPlan": [{"title": "", "content": ""}], "ending": ""}
+    assert fast_valid("beatEditDraftSchema", valid_edit) is True
+    assert fast_valid("beatEditDraftSchema", {**valid_edit, "writingPlan": "not-an-array"}) is False
+    assert fast_valid("beatEditDraftSchema", {**valid_edit, "writingPlan": [{"title": 1, "content": ""}]}) is False
 
 
 @settings(max_examples=150)
