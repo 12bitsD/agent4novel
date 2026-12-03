@@ -138,7 +138,7 @@ class ReferenceModel:
             state, _ = self.step(state, commands[-1])
         creative = state.head("creative")
         assert creative is not None
-        commands.append(("select_creative", creative[0], creative[1]))
+        commands.append(("select_creative", creative[1]))
         state, _ = self.step(state, commands[-1])
         for kind in ("outline", "setting", "beat"):
             commands.append(("begin_generate", kind))
@@ -164,7 +164,7 @@ class ReferenceModel:
         setting_head = prose_pending.head("setting")
         assert setting_head is not None
         setting_only = replace(prose_pending, heads=tuple((k, h) for k, h in prose_pending.heads if k not in PER_CHAPTER_KINDS))
-        proposed, outcome = self.step(setting_only, ("propose_extension", "req-1", "新设定：雨夜旧桥"))
+        proposed, outcome = self.step(setting_only, ("propose_extension", "req-1", "新设定：雨夜旧桥", "*"))
         if outcome == "ok":
             frontier.append(("extension-proposed", proposed))
             approved, outcome = self.step(proposed, ("approve_extension", "req-1"))
@@ -198,6 +198,13 @@ class ReferenceModel:
                 return None
             refs.append((kind, head[0], head[1]))
         return tuple(refs)
+
+    @staticmethod
+    def _resolve_id(state: ModelState, kind: str, expected_id: str) -> str:
+        if expected_id != "*":
+            return expected_id
+        head = state.head(kind)
+        return head[0] if head is not None else "missing"
 
     def step(self, state: ModelState, command: Command) -> Tuple[ModelState, str]:
         op = command[0]
@@ -240,45 +247,41 @@ class ReferenceModel:
             return replace(next_state, lock=None, last_commit_stale=stale), "ok"
 
         if op == "select_creative":
-            _, expected_id, expected_version = command
+            _, expected_version = command
             head = state.head("creative")
-            if head is None:
-                return state, "artifact-not-found"
-            if head[0] != expected_id or head[1] != expected_version:
+            if head is None or head[1] != expected_version:
                 return state, "version-conflict"
-            if head[2] != "pending":
-                return state, "artifact-already-approved"
             refs = self._upstream_refs(state, ("caption",)) or ()
             next_state, _ = self._append(state, "creative", "approved", (1,), refs, "select")
             return next_state, "ok"
 
         if op == "save_creative_draft":
-            _, expected_id, expected_version = command
+            _, expected_version = command
             head = state.head("creative")
-            if head is None:
-                return state, "artifact-not-found"
-            if head[0] != expected_id or head[1] != expected_version:
+            if head is None or head[1] != expected_version:
                 return state, "version-conflict"
-            if head[2] != "pending":
-                return state, "artifact-already-approved"
             refs = self._upstream_refs(state, ("caption",)) or ()
-            next_state, _ = self._append(state, "creative", "pending", (2,), refs, "save-draft")
+            next_state, _ = self._append(state, "creative", "pending", head[3], refs, "save-draft")
             return next_state, "ok"
 
         if op == "finalize":
             _, kind, expected_id, expected_version, non_empty = command
+            if kind == "prose" and not non_empty:
+                return state, "invalid-content"
             head = state.head(kind)
             if head is None:
-                return state, "artifact-not-found"
-            if head[0] != expected_id or head[1] != expected_version:
+                return state, "beat-gate-not-ready" if kind == "beat" else "artifact-not-found"
+            if head[0] != self._resolve_id(state, kind, expected_id) or head[1] != expected_version:
                 return state, "version-conflict"
-            if head[2] != "pending":
+            if head[2] != "pending" and kind != "outline":
                 return state, "artifact-already-approved"
             if self._upstream_refs(state, GATE_UPSTREAM.get(kind, ())) is None:
                 return state, f"{kind}-gate-not-ready"
-            if kind == "prose" and not non_empty:
-                return state, "invalid-input"
-            refs = self._upstream_refs(state, CONSUMES.get(kind, ())) or ()
+            if kind == "outline" and head[2] == "approved":
+                return state, "ok"
+            history = state.history_map()
+            prior_entry = history[(kind, head[1])]
+            refs = prior_entry[3]
             payload: Tuple = (1,) if kind == "creative" else ((non_empty,) if kind == "prose" else head[3])
             finalized: Head = (head[0], head[1], "approved", payload)
             next_state = _with_head(state, kind, finalized)
@@ -287,17 +290,17 @@ class ReferenceModel:
 
         if op == "save_prose":
             _, expected_id, expected_version, expected_status, non_empty = command
+            if expected_status == "approved" and not non_empty:
+                return state, "invalid-content"
             head = state.head("prose")
             if head is None:
                 return state, "artifact-not-found"
-            if head[0] != expected_id or head[1] != expected_version:
+            if head[0] != self._resolve_id(state, "prose", expected_id) or head[1] != expected_version:
                 return state, "version-conflict"
             if head[2] != expected_status and "allow_late_pending_save" not in self.mutations:
                 return state, "version-conflict"
             if self._upstream_refs(state, GATE_UPSTREAM["prose"]) is None:
                 return state, "prose-gate-not-ready"
-            if head[2] == "approved" and not non_empty:
-                return state, "invalid-input"
             refs = self._upstream_refs(state, CONSUMES["prose"]) or ()
             next_state, _ = self._append(state, "prose", head[2], (non_empty,), refs, f"save-from-{expected_status}")
             return next_state, "ok"
@@ -323,19 +326,20 @@ class ReferenceModel:
             return next_state, "ok"
 
         if op == "propose_extension":
-            _, request_id, ext_text = command
+            _, request_id, ext_text, expected_base = command
             existing = state.extension_map().get(request_id)
             setting = state.head("setting")
+            base_version = setting[1] if expected_base == "*" and setting is not None else expected_base
             if existing is not None:
-                if existing[3] != ext_text:
+                if existing[3] != ext_text or existing[2] != base_version:
                     return state, "setting-extension-request-conflict"
                 if existing[0] == "approved":
                     violation = self._check_extension(state, request_id, existing)
                     if violation is not None:
                         return state, "store-corrupted"
                 return state, "ok"
-            if setting is None or setting[2] != "approved":
-                return state, "setting-extension-stale"
+            if setting is None or setting[2] != "approved" or setting[1] != base_version:
+                return state, "setting-extension-base-conflict"
             if self._has_pending_chapter(state):
                 return state, "setting-extension-chapter-pending"
             record: ExtensionRecord = ("pending", setting[0], setting[1], ext_text, None, None)
@@ -414,11 +418,15 @@ class ReferenceModel:
             if kind in ("beat", "setting") and entry[4] == "save-from-pending":
                 return "INV-03", f"approved {kind} mutated via save"
 
-        for kind in ("outline", "setting"):
-            if kind in heads:
-                creative = heads.get("creative")
-                if creative is None or creative[2] != "approved" or creative[3][0] != 1:
-                    return "INV-04", f"{kind} exists without single-direction approved creative"
+        for (kind, _version), entry in history.items():
+            if kind == "outline" or (kind == "setting" and entry[4] == "generate"):
+                creative_inputs = [ref for ref in entry[3] if ref[0] == "creative"]
+                if len(creative_inputs) != 1:
+                    return "INV-04", f"{kind} missing creative input reference"
+                _, _cid, cver = creative_inputs[0]
+                creative_version = history.get(("creative", cver))
+                if creative_version is None or creative_version[1] != "approved" or creative_version[2][0] != 1:
+                    return "INV-04", f"{kind} consumed non-selected creative v{cver}"
 
         for (kind, version), entry in history.items():
             if kind == "prose" and (entry[1] == "approved" or heads.get("prose", (None, -1, ""))[2] == "approved" and heads["prose"][1] == version):
@@ -463,9 +471,10 @@ class ReferenceModel:
                     commands.append(("begin_generate", step_kind))
 
         creative = state.head("creative")
-        if creative is not None and creative[2] == "pending" and creative[1] < max_version:
-            commands.append(("select_creative", creative[0], creative[1]))
-            commands.append(("save_creative_draft", creative[0], creative[1]))
+        if creative is not None and creative[1] < max_version:
+            if creative[2] == "pending":
+                commands.append(("select_creative", creative[1]))
+            commands.append(("save_creative_draft", creative[1]))
 
         for kind in ("outline", "setting", "beat", "prose"):
             head = state.head(kind)
@@ -484,7 +493,7 @@ class ReferenceModel:
         for kind in ("setting", "beat", "prose"):
             commands.append(("generic_set_status", kind, "approved"))
 
-        commands.append(("propose_extension", "req-1", "新设定：雨夜旧桥"))
+        commands.append(("propose_extension", "req-1", "新设定：雨夜旧桥", "*"))
         if "req-1" in state.extension_map():
             commands.append(("approve_extension", "req-1"))
         return commands
@@ -524,8 +533,32 @@ def explore(model: ReferenceModel, max_version: int = 2, max_states: int = 60_00
     return CheckResult(len(visited), transitions, True, None)
 
 
+def _heads_view(state: ModelState) -> Dict[str, List[object]]:
+    return {kind: [head[1], head[2]] for kind, head in state.heads}
+
+
+def run_stdio() -> int:
+    model = ReferenceModel()
+    frontiers = dict(model.frontier_states())
+    for line in sys.stdin:
+        line = line.strip()
+        if not line:
+            continue
+        request = json.loads(line)
+        state = frontiers[request.get("frontier", "initial")]
+        observations = []
+        for command in request["commands"]:
+            state, outcome = model.step(state, tuple(command))
+            observations.append({"outcome": outcome, "heads": _heads_view(state)})
+        sys.stdout.write(json.dumps({"steps": observations}, ensure_ascii=False) + "\n")
+        sys.stdout.flush()
+    return 0
+
+
 def main(argv: Optional[List[str]] = None) -> int:
     args = list(sys.argv[1:] if argv is None else argv)
+    if "--stdio" in args:
+        return run_stdio()
     max_version = int(args[args.index("--max-version") + 1]) if "--max-version" in args else 2
     max_states = int(args[args.index("--max-states") + 1]) if "--max-states" in args else 60_000
     report = {}
