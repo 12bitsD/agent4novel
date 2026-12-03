@@ -14,6 +14,7 @@ from .contracts import (
     clone,
     iso_now,
     json_dumps,
+    json_equal,
     utf16_length,
     utf16_slice,
     validate_artifact,
@@ -482,7 +483,7 @@ class SqliteStore:
                     {"workId": work_id, "revision": prior["revision"], "requestId": parsed["requestId"], "document": _parse_json(prior["document"])},
                     "stored",
                 )
-                if prior["expected_revision"] != parsed["expectedRevision"] or json_dumps(receipt["document"]) != json_dumps(parsed["document"]):
+                if prior["expected_revision"] != parsed["expectedRevision"] or not json_equal(receipt["document"], parsed["document"]):
                     raise KnownError("version-conflict", "request identity already used")
                 return receipt
             current_row = self.conn.execute(

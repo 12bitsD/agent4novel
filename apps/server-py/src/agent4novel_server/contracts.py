@@ -48,6 +48,18 @@ def json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
 
 
+def json_equal(a: Any, b: Any) -> bool:
+    if isinstance(a, dict) and isinstance(b, dict):
+        return a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list) and isinstance(b, list):
+        return len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    if isinstance(a, bool) or isinstance(b, bool):
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
+    return type(a) is type(b) and a == b or (
+        isinstance(a, (int, float)) and isinstance(b, (int, float)) and not isinstance(a, bool) and not isinstance(b, bool) and a == b
+    )
+
+
 def clone(value: Any) -> Any:
     if isinstance(value, dict):
         return {k: clone(v) for k, v in value.items()}
@@ -64,6 +76,22 @@ def utf16_slice(text: str, start: int, end: int | None = None) -> str:
     raw = text.encode("utf-16-le", errors="surrogatepass")
     sliced = raw[start * 2 : None if end is None else end * 2]
     return sliced.decode("utf-16-le", errors="replace")
+
+
+def load_local_env() -> bool:
+    for parent in Path(__file__).resolve().parents:
+        candidate = parent / ".env.local"
+        if candidate.is_file():
+            for line in candidate.read_text(encoding="utf-8").splitlines():
+                stripped = line.strip()
+                if not stripped or stripped.startswith("#") or "=" not in stripped:
+                    continue
+                key, value = stripped.split("=", 1)
+                key = key.strip()
+                if key and key not in os.environ:
+                    os.environ[key] = value.strip().strip('"').strip("'")
+            return True
+    return False
 
 
 def _default_openapi_path() -> Path:

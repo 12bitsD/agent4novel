@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from hypothesis import given, settings, strategies as st
 
-from agent4novel_server.contracts import fast_valid, validation_issues
+from agent4novel_server.contracts import fast_valid, json_equal, validation_issues
+
+
+def test_json_equal_ignores_key_order_but_distinguishes_bool_from_int() -> None:
+    assert json_equal({"itemId": "a", "title": "t", "nested": [{"x": 1, "y": 2}]}, {"nested": [{"y": 2, "x": 1}], "title": "t", "itemId": "a"}) is True
+    assert json_equal({"a": 1}, {"a": True}) is False
+    assert json_equal({"a": 1}, {"a": 1.0}) is True
+    assert json_equal([1, 2], [2, 1]) is False
 
 
 def test_fast_validators_match_jsonschema_on_valid_and_mutated_inputs() -> None:

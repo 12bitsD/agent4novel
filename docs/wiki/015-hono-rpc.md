@@ -2,13 +2,13 @@
 wiki_id: "015"
 ticket: 15
 ticket_state: active
-context_state: current
-summary: "为 Web 传输层提供类型安全的 Hono RPC 边界，并以 manifest、wire matrix 与 golden replay 证明 REST 行为未漂移"
+context_state: historical
+summary: "为 Web 传输层提供类型安全的 Hono RPC 边界，并以 manifest、wire matrix 与 golden replay 证明 REST 行为未漂移（已由 076 OpenAPI 类型边界取代）"
 topics: ["hono-rpc", "typed-boundary", "web-transport", "wire-compatibility"]
 code_paths: ["apps/server/src/api.ts", "apps/server/scripts/build.mjs", "apps/server/src/routes/**", "apps/server/test/**", "apps/web/src/rpc-client.ts", "apps/web/src/api.ts", "apps/web/src/*-api.ts", "apps/web/test/**"]
 symbols: ["AppType", "rpcClient", "typedJson", "typedQuery", "productionApiRouteInventory"]
 inherits: []
-changed_by: []
+changed_by: ["076"]
 read_when: ["change-web-transport", "change-rest-contract", "review-hono-rpc"]
 last_context_reviewed: "2026-10-11"
 ---

@@ -9,6 +9,7 @@ export default tseslint.config(
       "**/build/**",
       "**/coverage/**",
       "**/.data/**",
+      "**/.venv/**",
       "**/*.log",
       ".npmrc",
     ],
@@ -22,7 +23,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ["apps/server/scripts/**/*.mjs", "scripts/**/*.mjs"],
+    files: ["scripts/**/*.mjs"],
     languageOptions: {
       globals: {
         Buffer: "readonly",

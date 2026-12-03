@@ -1,8 +1,7 @@
-import { createRequire } from 'node:module'
 import { mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { startPythonServer } from './python-server.js'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
 import { spawn } from 'node:child_process'
 import { createServer } from 'node:http'
 import { once } from 'node:events'
@@ -35,14 +34,10 @@ describe('E20 CLI/Harness acceptance: beat variant selection', () => {
   })
 
   it('drives the real CLI against the production fixture and keeps A/B plus pending selection observable', async () => {
-    const server = spawn(process.execPath, ['--import', createRequire(import.meta.url).resolve('tsx'), fileURLToPath(new URL('../../server/test/fixtures/beat-cli-server.ts', import.meta.url))], { stdio: ['ignore', 'pipe', 'pipe'] })
-    const directory = mkdtempSync(join(tmpdir(), 'a4n-beat-variant-cli-')); let output = ''
+    const server = await startPythonServer()
+    const port = server.port
+    const directory = mkdtempSync(join(tmpdir(), 'a4n-beat-variant-cli-'))
     try {
-      const port = await new Promise<number>((resolve, reject) => {
-        const timer = setTimeout(() => reject(new Error('fixture start deadline exceeded')), 10_000)
-        server.once('exit', code => { clearTimeout(timer); reject(new Error(`fixture exited ${code}`)) })
-        server.stdout.on('data', chunk => { output += String(chunk); const line = output.split('\n').find(line => line.includes('"fixtureReady":true')); if (line) { clearTimeout(timer); resolve(JSON.parse(line).port) } })
-      })
       const cli = (args: string[]) => invoke([...args, '--url', `http://127.0.0.1:${port}`], `http://127.0.0.1:${port}`)
       const created = JSON.parse((await cli(['create', '--seed', '合成素材：以日常对话建立关系。'])).stdout)
       for (const args of [['advance', created.id], ['select', created.id], ['advance', created.id], ['approve', created.id, 'outline'], ['advance', created.id]]) expect((await cli(args)).code).toBe(0)
@@ -56,7 +51,7 @@ describe('E20 CLI/Harness acceptance: beat variant selection', () => {
       writeFileSync(file, JSON.stringify(selection)); const selected = await cli(['select-beat-variant', created.id, '--file', file]); expect(selected.code, selected.stderr).toBe(0)
       const receipt = beatVariantSelectionResponseSchema.parse(JSON.parse(selected.stdout)); expect(receipt.comparison).toEqual({ original: old, candidate: regenerated.artifact }); expect(receipt.artifact).toMatchObject({ id: regenerated.artifact.id, version: regenerated.artifact.version, humanStatus: 'pending' }); expect(receipt.selection.writeOutcome).toBe('not-committed')
       expect(JSON.parse(readFileSync(file, 'utf8'))).toEqual(selection)
-    } finally { server.kill('SIGTERM'); rmSync(directory, { recursive: true, force: true }) }
+    } finally { await server.stop(); rmSync(directory, { recursive: true, force: true }) }
   }, 30_000)
 
   it('exposes the regeneration source and actual transport in run-step records', async () => {

@@ -10,7 +10,7 @@ from typing import Any
 
 import yaml
 
-from .contracts import check_contract, clone, iso_now, json_dumps, utf16_length
+from .contracts import check_contract, clone, iso_now, json_dumps, json_equal, utf16_length
 from .errors import KnownError
 from .llm import ModelRuntime, parse_model_id
 from .store import SqliteStore
@@ -328,7 +328,7 @@ class AuthorConfigService:
             raise _invalid()
         prior = self.store.get_author_config_receipt(work_id, request["requestId"])
         if prior is not None:
-            if prior["revision"] != request["expectedRevision"] + 1 or json_dumps(prior["document"]) != json_dumps(request["document"]):
+            if prior["revision"] != request["expectedRevision"] + 1 or not json_equal(prior["document"], request["document"]):
                 raise KnownError("version-conflict", "request identity already used")
             self.on_saved(work_id)
             return prior

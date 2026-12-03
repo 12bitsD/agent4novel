@@ -4,7 +4,7 @@ import time
 import uuid
 from typing import Any, Awaitable, Callable
 
-from .contracts import PER_CHAPTER_KINDS, check_contract, clone, json_dumps, parse_contract, utf16_length
+from .contracts import PER_CHAPTER_KINDS, check_contract, clone, json_equal, parse_contract, utf16_length
 from .errors import ContractValidationError, KnownError, StoreContractError
 from .steps import StepFn, assign_beat_ids, assign_setting_ids
 from .store import SqliteStore
@@ -851,7 +851,7 @@ class Pipeline:
             if current["humanStatus"] != "pending":
                 raise KnownError("artifact-already-approved", "beat already approved")
             original = self.store.get_artifact_version(work_id, "beat", parsed["chapter"], parsed["originalArtifactId"], parsed["originalVersion"])
-            if original is None or json_dumps(original["content"]) != json_dumps(parsed["originalContent"]):
+            if original is None or not json_equal(original["content"], parsed["originalContent"]):
                 raise KnownError("version-conflict", "original beat version is not the requested history")
             if original["version"] != current["version"] - 1 or original["id"] == current["id"] or original["humanStatus"] != "pending":
                 raise KnownError("version-conflict", "original beat must be the pending immediate predecessor")

@@ -17,7 +17,9 @@ description: 用命令行驱动 agent4novel 创作链路、独立运行节点和
 test -f .env.local || cp .env.example .env.local   # 首次初始化；不要覆盖已有本地 key
 chmod 600 .env.local
 # 用本地编辑器填写所需 key；不要把 key 写进命令、日志或聊天，也不要打印 .env.local
-pnpm dev                         # server :8787 + web :5173
+uv sync --directory apps/server-py --frozen   # Python 3.13 + FastAPI 后端依赖
+pnpm install --frozen-lockfile
+pnpm dev                         # FastAPI server :8787 + Vite web :5173
 ```
 
 Live 模式会把生成所需的素材和上游产物发送给所选远程 provider。
