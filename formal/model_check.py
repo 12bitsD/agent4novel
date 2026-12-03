@@ -101,11 +101,14 @@ def _with_extension(state: ModelState, request_id: str, record: ExtensionRecord)
 
 
 class ReferenceModel:
-    def __init__(self, mutations: FrozenSet[str] = frozenset()) -> None:
+    def __init__(self, mutations: FrozenSet[str] = frozenset(), boundary: str = "route") -> None:
         unknown = mutations - MUTATIONS
         if unknown:
             raise ValueError(f"unknown mutations: {sorted(unknown)}")
+        if boundary not in ("route", "store"):
+            raise ValueError(f"unknown boundary: {boundary}")
         self.mutations = mutations
+        self.boundary = boundary
 
     def initial_state(self) -> ModelState:
         return ModelState()
@@ -266,10 +269,12 @@ class ReferenceModel:
 
         if op == "finalize":
             _, kind, expected_id, expected_version, non_empty = command
-            if kind == "prose" and not non_empty:
+            if self.boundary == "route" and kind == "prose" and not non_empty:
                 return state, "invalid-content"
             head = state.head(kind)
             if head is None:
+                if self.boundary == "store":
+                    return state, "version-conflict"
                 return state, "beat-gate-not-ready" if kind == "beat" else "artifact-not-found"
             if head[0] != self._resolve_id(state, kind, expected_id) or head[1] != expected_version:
                 return state, "version-conflict"
@@ -279,6 +284,8 @@ class ReferenceModel:
                 return state, f"{kind}-gate-not-ready"
             if kind == "outline" and head[2] == "approved":
                 return state, "ok"
+            if self.boundary == "store" and kind == "prose" and not non_empty:
+                return state, "invalid-content"
             history = state.history_map()
             prior_entry = history[(kind, head[1])]
             refs = prior_entry[3]
@@ -290,17 +297,19 @@ class ReferenceModel:
 
         if op == "save_prose":
             _, expected_id, expected_version, expected_status, non_empty = command
-            if expected_status == "approved" and not non_empty:
+            if self.boundary == "route" and expected_status == "approved" and not non_empty:
                 return state, "invalid-content"
             head = state.head("prose")
             if head is None:
-                return state, "artifact-not-found"
+                return state, "version-conflict" if self.boundary == "store" else "artifact-not-found"
             if head[0] != self._resolve_id(state, "prose", expected_id) or head[1] != expected_version:
                 return state, "version-conflict"
             if head[2] != expected_status and "allow_late_pending_save" not in self.mutations:
                 return state, "version-conflict"
             if self._upstream_refs(state, GATE_UPSTREAM["prose"]) is None:
                 return state, "prose-gate-not-ready"
+            if self.boundary == "store" and expected_status == "approved" and not non_empty:
+                return state, "invalid-content"
             refs = self._upstream_refs(state, CONSUMES["prose"]) or ()
             next_state, _ = self._append(state, "prose", head[2], (non_empty,), refs, f"save-from-{expected_status}")
             return next_state, "ok"
