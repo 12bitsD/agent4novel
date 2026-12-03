@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import copy
 import json
 import os
 from datetime import datetime, timezone
@@ -50,7 +49,11 @@ def json_dumps(value: Any) -> str:
 
 
 def clone(value: Any) -> Any:
-    return copy.deepcopy(value)
+    if isinstance(value, dict):
+        return {k: clone(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [clone(v) for v in value]
+    return value
 
 
 def utf16_length(text: str) -> int:
@@ -73,6 +76,144 @@ def _default_openapi_path() -> Path:
         if candidate.is_file():
             return candidate
     raise FileNotFoundError("packages/contracts/openapi.json not found; set A4N_OPENAPI_PATH")
+
+
+import math
+import re
+from typing import Callable
+
+
+def _is_int(value: Any) -> bool:
+    return (isinstance(value, int) and not isinstance(value, bool)) or (isinstance(value, float) and value.is_integer())
+
+
+def _is_num(value: Any) -> bool:
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
+def _utf16_len_ok(value: str, min_len: int | None, max_len: int | None) -> bool:
+    n = len(value)
+    if min_len is not None and n < min_len:
+        return False
+    if max_len is not None:
+        if n > max_len:
+            return False
+        if n > max_len // 2 and (n * 2) > max_len and not value.isascii():
+            if utf16_length(value) > max_len:
+                return False
+    return True
+
+
+def _compile_pred(schema: dict[str, Any], schemas: dict[str, Any]) -> Callable[[Any], bool]:
+    if "$ref" in schema:
+        target = schemas[schema["$ref"].rsplit("/", 1)[-1]]
+        return _compile_pred(target, schemas)
+    if "not" in schema and schema["not"] == {}:
+        return lambda _v: False
+
+    checks: list[Callable[[Any], bool]] = []
+    kind = schema.get("type")
+    if kind == "object" or "properties" in schema:
+        props = schema.get("properties") or {}
+        required = frozenset(schema.get("required") or ())
+        allow_extra = schema.get("additionalProperties", True) is not False
+        compiled_props = {k: _compile_pred(sub, schemas) for k, sub in props.items()}
+
+        def check_obj(v: Any, _r=required, _p=compiled_props, _extra=allow_extra) -> bool:
+            if not isinstance(v, dict):
+                return False
+            if not _r.issubset(v.keys()):
+                return False
+            if not _extra and any(k not in _p for k in v):
+                return False
+            for k, pred in _p.items():
+                if k in v and not pred(v[k]):
+                    return False
+            return True
+
+        checks.append(check_obj)
+        if schema.get("additionalProperties") not in (True, False, None) and isinstance(schema.get("additionalProperties"), dict):
+            extra_pred = _compile_pred(schema["additionalProperties"], schemas)
+            known = frozenset(props.keys())
+            checks.append(lambda v, _e=extra_pred, _k=known: isinstance(v, dict) and all(_e(val) for key, val in v.items() if key not in _k))
+    elif kind == "array":
+        item_pred = _compile_pred(schema["items"], schemas) if "items" in schema else (lambda _x: True)
+        min_items, max_items = schema.get("minItems"), schema.get("maxItems")
+
+        def check_arr(v: Any, _ip=item_pred, _mn=min_items, _mx=max_items) -> bool:
+            if not isinstance(v, list):
+                return False
+            if _mn is not None and len(v) < _mn:
+                return False
+            if _mx is not None and len(v) > _mx:
+                return False
+            return all(_ip(item) for item in v)
+
+        checks.append(check_arr)
+    elif kind == "string":
+        min_len, max_len = schema.get("minLength"), schema.get("maxLength")
+        pattern = re.compile(schema["pattern"]) if "pattern" in schema else None
+        fmt = schema.get("format")
+
+        def check_str(v: Any, _mn=min_len, _mx=max_len, _pat=pattern, _fmt=fmt) -> bool:
+            if not isinstance(v, str) or not _utf16_len_ok(v, _mn, _mx):
+                return False
+            if _pat is not None and not _pat.search(v):
+                return False
+            if _fmt == "uuid":
+                return bool(re.fullmatch(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}", v))
+            return True
+
+        checks.append(check_str)
+    elif kind == "integer":
+        checks.append(_is_int)
+    elif kind == "number":
+        checks.append(_is_num)
+    elif kind == "boolean":
+        checks.append(lambda v: isinstance(v, bool))
+    elif kind == "null":
+        checks.append(lambda v: v is None)
+
+    if "enum" in schema:
+        allowed = schema["enum"]
+
+        def check_enum(v: Any, _a=allowed) -> bool:
+            for x in _a:
+                if type(v) is type(x) and v == x:
+                    return True
+                if isinstance(v, (int, float)) and not isinstance(v, bool) and isinstance(x, (int, float)) and not isinstance(x, bool) and v == x:
+                    return True
+            return False
+
+        checks.append(check_enum)
+    if "const" in schema:
+        const_val = schema["const"]
+        checks.append(lambda v, _c=const_val: type(v) is type(_c) and v == _c)
+    for key, fn in (("minimum", lambda v, b: v >= b), ("maximum", lambda v, b: v <= b), ("exclusiveMinimum", lambda v, b: v > b), ("exclusiveMaximum", lambda v, b: v < b)):
+        if key in schema:
+            bound = schema[key]
+            checks.append(lambda v, _fn=fn, _b=bound: _is_num(v) and _fn(v, _b))
+    if "anyOf" in schema:
+        branches = [_compile_pred(sub, schemas) for sub in schema["anyOf"]]
+        checks.append(lambda v, _b=branches: any(branch(v) for branch in _b))
+    if not checks:
+        return lambda _v: True
+    if len(checks) == 1:
+        return checks[0]
+    return lambda v, _c=checks: all(check(v) for check in _c)
+
+
+@lru_cache(maxsize=1)
+def _compiled() -> dict[str, Callable[[Any], bool]]:
+    schemas = json.loads(_default_openapi_path().read_text(encoding="utf-8"))["components"]["schemas"]
+    return {name: _compile_pred(schema, schemas) for name, schema in schemas.items()}
+
+
+def fast_valid(schema_name: str, value: Any) -> bool:
+    pred = _compiled().get(schema_name)
+    if pred is None or not pred(value):
+        return False
+    return not _semantic_issues(schema_name, value)
 
 
 @lru_cache(maxsize=1)
@@ -212,6 +353,8 @@ def _semantic_issues(schema_name: str, value: Any) -> list[dict[str, Any]]:
 
 
 def check_contract(schema_name: str, value: Any) -> list[dict[str, Any]]:
+    if fast_valid(schema_name, value):
+        return []
     issues = validation_issues(schema_name, value)
     if issues:
         return issues
@@ -226,7 +369,7 @@ def parse_contract(schema_name: str, value: Any, *, content_error: bool = True) 
 
 
 def validate_store_value(schema_name: str, value: Any, source: str) -> Any:
-    if check_contract(schema_name, value):
+    if not fast_valid(schema_name, value):
         raise StoreContractError("invalid-stored-data" if source == "stored" else "invalid-store-input")
     return clone(value)
 
@@ -236,7 +379,7 @@ def validate_artifact(artifact: dict[str, Any], source: str) -> dict[str, Any]:
     chapter = artifact.get("chapter")
     status = artifact.get("humanStatus")
     bad = (
-        check_contract("artifactEnvelopeSchema", artifact)
+        not fast_valid("artifactEnvelopeSchema", artifact)
         or (kind in PER_CHAPTER_KINDS) != (chapter is not None)
         or (kind not in PER_WORK_KINDS and kind not in PER_CHAPTER_KINDS)
         or status not in ("pending", "approved")
@@ -244,10 +387,10 @@ def validate_artifact(artifact: dict[str, Any], source: str) -> dict[str, Any]:
     if bad:
         raise StoreContractError("invalid-stored-data" if source == "stored" else "invalid-store-input")
     content_schema = "proseEditDraftSchema" if kind == "prose" and status == "pending" else f"{kind}ContentSchema"
-    issues = check_contract(content_schema, artifact.get("content"))
+    valid_content = fast_valid(content_schema, artifact.get("content"))
     if kind == "prose" and status == "approved" and not str((artifact.get("content") or {}).get("text") or "").strip():
-        issues = issues or [{"path": ["content", "text"], "code": "custom", "message": "invalid field"}]
-    if issues:
+        valid_content = False
+    if not valid_content:
         raise StoreContractError("invalid-stored-data" if source == "stored" else "invalid-store-input")
     return clone(artifact)
 
