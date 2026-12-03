@@ -7,3 +7,8 @@ dist/
 *.sqlite
 *.sqlite-wal
 *.sqlite-shm
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.hypothesis/
+.venv/
