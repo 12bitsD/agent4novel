@@ -75,7 +75,7 @@ async function startTsServer(folder) {
     KIMI_API_KEY: '',
     MOONSHOT_API_KEY: '',
   }
-  const child = spawn('pnpm', ['-s', '--filter', '@agent4novel/server', 'exec', 'tsx', 'src/start.ts'], {
+  const child = spawn('uv', ['run', '--directory', join(root, 'apps/server-py'), 'python', '-m', 'agent4novel_server.main'], {
     cwd: root,
     env,
     stdio: ['ignore', 'pipe', 'pipe'],

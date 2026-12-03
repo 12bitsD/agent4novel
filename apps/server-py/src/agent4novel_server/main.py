@@ -10,6 +10,7 @@ from pathlib import Path
 import uvicorn
 
 from .app import create_app
+from .contracts import load_local_env
 from .static_web import WebBuildError
 
 
@@ -28,6 +29,7 @@ def _flag(env: dict[str, str], name: str) -> str:
 
 
 def main() -> int:
+    load_local_env()
     env = dict(os.environ)
     root = _repo_root()
     try:
@@ -56,20 +58,24 @@ def main() -> int:
         print("agent4novel startup failed; check server, model and storage configuration", file=sys.stderr)
         return 1
 
-    if port == 0:
-        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        sock.bind((host, 0))
-        port = sock.getsockname()[1]
-        sock.close()
-
     display_host = f"[{host}]" if ":" in host else host
-    print(f"agent4novel server listening on http://{display_host}:{port}", flush=True)
-    if app.state.demo:
-        print("演示模式:未配置可用模型凭据,使用 FakeStep", flush=True)
+    demo = app.state.demo
+
+    class _AppServer(uvicorn.Server):
+        def _log_started_message(self, listeners: list[socket.socket]) -> None:
+            bound_port = listeners[0].getsockname()[1] if listeners else port
+            print(f"agent4novel server listening on http://{display_host}:{bound_port}", flush=True)
+            if demo:
+                print("演示模式:未配置可用模型凭据,使用 FakeStep", flush=True)
+
+        def handle_exit(self, sig: int, frame: object) -> None:
+            _ = sig, frame
+            self.should_exit = True
+
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, timeout_graceful_shutdown=5)
-    server = uvicorn.Server(config)
+    server = _AppServer(config)
     server.run()
-    return 0
+    return 0 if server.started else 1
 
 
 def _is_ip(host: str) -> bool:

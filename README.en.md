@@ -4,6 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Local--first-292724?labelColor=f7f4ee" alt="Local first">
+  <img src="https://img.shields.io/badge/Python-3.13-292724?logo=python&logoColor=f7f4ee" alt="Python 3.13">
   <img src="https://img.shields.io/badge/Node.js-24.19.0-292724?logo=nodedotjs&logoColor=f7f4ee" alt="Node.js 24.19.0">
   <img src="https://img.shields.io/badge/pnpm-12.5.1-8a2d2d?logo=pnpm&logoColor=white" alt="pnpm 12.5.1">
   <img src="https://img.shields.io/badge/Docker-Compose-8a2d2d?logo=docker&logoColor=white" alt="Docker Compose">
@@ -55,16 +56,17 @@ Open **[localhost:8787](http://localhost:8787)**. Stop with `docker compose stop
 <details>
 <summary>Run from source</summary>
 
-Requires **Node.js 24.19.0 and pnpm 12.5.1**, for macOS and Linux:
+The backend uses **Python 3.13 + FastAPI** (managed by [uv](https://docs.astral.sh/uv/)); the frontend and CLI use **Node.js 24.19.0 and pnpm 12.5.1**, for macOS and Linux:
 
 ```bash
 git clone https://github.com/12bitsD/agent4novel.git
 cd agent4novel
+uv sync --directory apps/server-py --frozen
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-Leave the terminal running and open **[localhost:5173](http://localhost:5173)**.
+Leave the terminal running and open **[localhost:5173](http://localhost:5173)** (the API server listens on `localhost:8787`).
 
 </details>
 

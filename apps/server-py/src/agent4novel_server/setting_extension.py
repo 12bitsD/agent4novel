@@ -3,7 +3,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
-from .contracts import check_contract, clone, iso_now, json_dumps, parse_contract, validate_artifact
+from .contracts import check_contract, clone, iso_now, json_equal, parse_contract, validate_artifact
 from .errors import KnownError, StoreContractError
 
 SETTING_CARD_SECTIONS = ("world", "characters", "factions", "relationships")
@@ -59,8 +59,8 @@ def is_valid_approved_extension_candidate(
         return False
     expected = merged_setting(base["content"], record["extension"])
     return (
-        json_dumps(candidate["content"]) == json_dumps(expected)
-        and json_dumps(candidate.get("inputs")) == json_dumps([{"kind": "setting", **record["expectedBase"]}])
+        json_equal(candidate["content"], expected)
+        and json_equal(candidate.get("inputs"), [{"kind": "setting", **record["expectedBase"]}])
     )
 
 
@@ -162,7 +162,7 @@ def propose_extension(work: dict[str, Any], request: dict[str, Any], prior: dict
     }
     persisted = {**normalized, "workId": work["id"]}
     if prior is not None:
-        if json_dumps(prior["request"]) != json_dumps(persisted):
+        if not json_equal(prior["request"], persisted):
             raise KnownError("setting-extension-request-conflict", "request identity already used")
         return prior, False
 

@@ -11,6 +11,12 @@ backups
 **/*.log
 **/test
 **/tests
+**/__pycache__
+**/.venv
+**/.pytest_cache
+**/.hypothesis
+.ryugi
+formal
 docs
 .agents
 .claude

@@ -1,6 +1,6 @@
 # ADR-0003 — 本机同源生产服务与整个数据目录卷
 
-状态：Accepted · 2026-09-30 · [#33](https://github.com/12bitsD/agent4novel/issues/33)
+状态：Accepted（后端语言与镜像细节由 [ADR-0004](./0004-python-fastapi-backend.md) 接替；卷/网络/备份边界仍有效） · 2026-09-30 · [#33](https://github.com/12bitsD/agent4novel/issues/33)
 
 用户明确选择本机 Docker + CI；保持本地单用户，不扩展公网服务、鉴权、镜像发布或自动部署。开发继续使用 Vite 与 Hono 的两个端口，生产由一个 Hono/Node 进程提供编译后的 Web 与 API，宿主端口仅绑定 loopback。
 

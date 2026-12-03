@@ -1,6 +1,6 @@
 # Handoff — agent4novel 会话接力快照
 
-> 用途：context compaction / 新会话接力。最后更新：2026-11-27。本机 MVP 已发布；#67 后端治理（#68–#72）与 #75 逻辑简化/ESLint 已合入本地 main（`b482d62`）。2026-11-27 在本地分支 `feat/frontend-integration-polish` 完成：①封存未提交的 #15 Hono RPC Round 3（`backup/hono-rpc-r3` `a6edbe7`）并合入 main（`15bd86d`），恢复全部 33 条路由的 `TypedResponse` 推导；②前端接入页头服务状态、生成等待卡与右侧「运行观测」（`0cb0647`）；③全站语义类迁移、清除 `!important`、统一动效 token 与弹窗/折叠过渡（`108860a`），并完成浏览器实测、真实截图与文档回写。全量 1165 项测试通过（1 项原容器外部 golden 在本机缺失跳过）、typecheck/build/lint/production-smoke 全绿。#73 模型取消传播与 #74 RPC/构建硬化现已具备 #15 已提交基线，可独立排期。#28/#29 与长篇质量评估保持后置。默认仅本地交付，未 push、未建 PR、未关闭票据。
+> 用途：context compaction / 新会话接力。最后更新：2026-12-04。**2026-12-04 在本地分支 `feat/python-backend-governance` 完成 Python FastAPI 后端等价迁移与形式化治理（见 [Wiki 076](./wiki/076-python-backend-migration.md) 与 [ADR-0004](./adr/0004-python-fastapi-backend.md)）**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx` + uv）接管全部 33 条路由与 `run-step` worker，原 `apps/server` TS 包整体删除；Web 改由 `packages/contracts/openapi.json` 生成的 `RpcRouteTree` 驱动（移除 `hono` 与 `@agent4novel/server` 依赖）；新增 `formal/model_check.py` 穷尽式有界模型检验与 TS `fast-check` / Python `hypothesis` 差分属性测试。Python 27 项 + TS 654 项 + 形式化 4 项、`typecheck`/`build`/`lint`、真实进程 33 路由黑盒套件（117 断言）、`production-smoke` 与 `container-smoke` 全部通过。同机 20 作品基准：`listWorks` p50 8.752ms → 1.099ms（约 8.0x），后端+契约（不含脚本/生成物）生产代码减少 53.3%。#28/#29 与长篇质量评估保持后置。默认仅本地交付，未 push、未建 PR、未关闭票据。
 > 分工：词汇表看 CONTEXT.md；数据模型看 docs/schema.md；每票工程上下文看 docs/wiki/NNN-*.md；完成闸门看 docs/agents/ticket-completion-checklist.md；本文件只管「项目现在到哪了、下一步是什么、哪些决策不能丢」。消费或更新 Wiki 时使用 `.claude/skills/agent4novel-wiki/SKILL.md`。
 
 ## Primary Request and Intent
@@ -77,7 +77,7 @@
 - **CLI**：`./apps/cli/bin/a4n <cmd>`（stdout纯JSON）或`pnpm -s cli`；仅select/save-outline自动回填版本。Prose支持get、save-prose、approve-prose、regenerate-prose，文件显式绑定chapter/id/version，save另带expectedHumanStatus，重写另带instructions；结果未知最多回读一次，不自动重复写入。smoke延伸至正文生成、作者全文save、同版approve、精确回读prose-approved且无第二章；不是文学质量验收。独立run-step支持任意合法章号的Beat/Prose，后续章必须提供previousChapter，不写作品；start-chapter用文件显式绑定目标章与前章正文id/version。
 - **错误**：HTTP 统一 `{code, retryable, attemptId?, message, issues?}`；Setting 字段错误 issues 只含 path/code/message。合法且匹配命令的拒绝包才证明写前拒绝；传输/5xx/畸形响应（包括畸形 4xx）可能已写入，必须按对应恢复契约冻结请求并回读。
 - **Web 视觉演进**：#3c 的多巴胺点缀和预留亮暗主题是原视觉基线。#35 已交付黑白灰层次和显式主题选择，原设计与冻结审核保留在 [Wiki035](./wiki/035-frontend-design.md)；#47 的阅读比例与响应布局从 [Wiki047](./wiki/047-reading-layout-refinement.md) 读取，不把设计稿或前序验收当作本票实际产品验证。`styles.css` 继续作为全局样式入口，内联颜色使用 `var(--*)`。创意方向与保存、选定、版本保护等行为沿用既有模块。
-- 栈：pnpm workspaces + TS E2E、Vite+React(5173 /api proxy)、Hono(8787)、zod、Vitest、tsx、AI SDK v7 + `@ai-sdk/deepseek` + `@ai-sdk/openai-compatible`。Setting 使用 mdast-util-from-markdown + 自有允许列表 React renderer；测试计数与最终命令证据只记本票 Wiki。
+- 栈：后端 `apps/server-py`（Python 3.13 + uv + FastAPI(8787) + 标准库 `sqlite3` + `httpx` SSE/JSON + pytest/hypothesis）；前端与 CLI 为 pnpm workspaces + TS、Vite+React(5173 /api proxy)、OpenAPI 生成 `RpcRouteTree` + zod、Vitest + fast-check；形式化模型 `formal/model_check.py`。Setting 使用 mdast-util-from-markdown + 自有允许列表 React renderer；测试计数与最终命令证据只记本票 Wiki。
 
 ## 词汇红线（CONTEXT.md 单源）
 

@@ -4,6 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Local--first-292724?labelColor=f7f4ee" alt="本地优先">
+  <img src="https://img.shields.io/badge/Python-3.13-292724?logo=python&logoColor=f7f4ee" alt="Python 3.13">
   <img src="https://img.shields.io/badge/Node.js-24.19.0-292724?logo=nodedotjs&logoColor=f7f4ee" alt="Node.js 24.19.0">
   <img src="https://img.shields.io/badge/pnpm-12.5.1-8a2d2d?logo=pnpm&logoColor=white" alt="pnpm 12.5.1">
   <img src="https://img.shields.io/badge/Docker-Compose-8a2d2d?logo=docker&logoColor=white" alt="Docker Compose">
@@ -55,16 +56,17 @@ docker compose up --build -d --wait
 <details>
 <summary>从源码启动</summary>
 
-需要 **Node.js 24.19.0、pnpm 12.5.1**，适用于 macOS 和 Linux：
+后端使用 **Python 3.13 + FastAPI**（由 [uv](https://docs.astral.sh/uv/) 管理依赖），前端与 CLI 使用 **Node.js 24.19.0 + pnpm 12.5.1**，适用于 macOS 和 Linux：
 
 ```bash
 git clone https://github.com/12bitsD/agent4novel.git
 cd agent4novel
+uv sync --directory apps/server-py --frozen
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-保持终端运行，打开 **[localhost:5173](http://localhost:5173)**。
+保持终端运行，打开 **[localhost:5173](http://localhost:5173)**（API 服务运行在 `localhost:8787`）。
 
 </details>
 

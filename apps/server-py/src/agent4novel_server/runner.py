@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from .contracts import check_contract, iso_now, utf16_length
+from .contracts import check_contract, iso_now, load_local_env
 from .errors import KnownError
 from .llm import ModelConfigError, ModelRuntime
 from .pipeline import _guard_ok
@@ -286,21 +286,6 @@ async def run_isolated_step(request: dict[str, Any], *, env: dict[str, str] | No
         return {**base, "kind": "failed", "code": code, "retryable": retryable, "telemetry": telemetry, **({"recording": recording} if recording else {})}
 
 
-def _load_local_env() -> None:
-    for parent in Path(__file__).resolve().parents:
-        candidate = parent / ".env.local"
-        if candidate.is_file():
-            for line in candidate.read_text(encoding="utf-8").splitlines():
-                stripped = line.strip()
-                if not stripped or stripped.startswith("#") or "=" not in stripped:
-                    continue
-                key, value = stripped.split("=", 1)
-                key = key.strip()
-                if key and key not in os.environ:
-                    os.environ[key] = value.strip().strip('"').strip("'")
-            return
-
-
 def _redirect_logs_to_stderr() -> None:
     from . import llm as llm_module
     from . import pipeline as pipeline_module
@@ -331,7 +316,7 @@ def main() -> int:
         print(json.dumps({"code": "invalid-input"}), file=sys.stderr)
         return 1
     _redirect_logs_to_stderr()
-    _load_local_env()
+    load_local_env()
     if request.get("config", {}).get("model"):
         os.environ["A4N_MODEL"] = request["config"]["model"]
     result = asyncio.run(run_isolated_step(request))

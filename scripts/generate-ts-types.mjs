@@ -30,7 +30,7 @@ function tsType(schema) {
       entries.push(`  [key: string]: ${tsType(schema.additionalProperties)}`)
     }
     if (entries.length === 0) return schema.additionalProperties === false ? 'Record<string, never>' : 'Record<string, JsonValue>'
-    return `{\n${entries.join('\n')}\n}`
+    return `{ ${entries.map(line => line.trim()).join('; ')} }`
   }
   return 'JsonValue'
 }
@@ -54,7 +54,7 @@ function renderTree(node, indent) {
 }
 
 const schemas = Object.entries(spec.components.schemas)
-  .map(([name, schema]) => `  ${JSON.stringify(name)}: ${tsType(schema).replace(/\n/g, '\n  ')}`)
+  .map(([name, schema]) => `  ${JSON.stringify(name)}: ${tsType(schema)}`)
   .join('\n')
 
 const routeTree = {}
