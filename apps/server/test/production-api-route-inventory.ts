@@ -1,50 +1,6 @@
-export type ProductionApiSurface = 'web+cli' | 'cli' | 'rest-agent-only'
-
-export type ProductionApiRouteInventoryRow = {
-  method: 'GET' | 'POST' | 'PUT'
-  path: string
-  surface: ProductionApiSurface
-  input: { path: string; query: string; json: string }
-  success: { schema: string; statuses: readonly number[] }
-  error: { schema: string; statuses: readonly number[] }
-}
-
-/**
- * Independent expected contract for the production route set. Do not derive
- * this from AppType, router introspection, or a runtime route array.
- */
-export const productionApiRouteInventory = [
-  { method: 'GET', path: '/api/config', surface: 'web+cli', input: { path: '—', query: '—', json: '—' }, success: { schema: 'appConfigSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [500] } },
-  { method: 'GET', path: '/api/health', surface: 'rest-agent-only', input: { path: '—', query: '—', json: '—' }, success: { schema: 'healthSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [500] } },
-  { method: 'GET', path: '/api/works', surface: 'web+cli', input: { path: '—', query: '—', json: '—' }, success: { schema: 'workListResponseSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [500] } },
-  { method: 'POST', path: '/api/works', surface: 'web+cli', input: { path: '—', query: '—', json: 'workCreateRequestSchema' }, success: { schema: 'workSchema', statuses: [201] }, error: { schema: 'httpErrorSchema', statuses: [400, 500] } },
-  { method: 'GET', path: '/api/works/:id', surface: 'web+cli', input: { path: 'id: string', query: '—', json: '—' }, success: { schema: 'workViewSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [404, 500] } },
-  { method: 'PUT', path: '/api/works/:id/artifacts/creative', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'creativeDraftRequestSchema' }, success: { schema: 'artifactSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 422, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/creative/select', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'selectCreativeRequestSchema' }, success: { schema: 'artifactSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/creative/regenerate', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'creativeRegenerateRequestSchema' }, success: { schema: 'artifactSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 413, 500, 502, 503, 504] } },
-  { method: 'PUT', path: '/api/works/:id/artifacts/outline', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'outlineDraftRequestSchema' }, success: { schema: 'artifactSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 422, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/outline/approve', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'outlineApprovalRequestSchema' }, success: { schema: 'outlineApprovalResponseSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 413, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/setting/approve', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'settingApproveRequestSchema' }, success: { schema: 'settingApproveResponseSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 413, 422, 500] } },
-  { method: 'POST', path: '/api/works/:id/advance', surface: 'web+cli', input: { path: 'id: string', query: '—', json: '—' }, success: { schema: 'advanceOutcomeDtoSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [404, 409, 422, 500, 502, 503, 504] } },
-  { method: 'POST', path: '/api/works/:id/chapters/start', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'startChapterRequestSchema' }, success: { schema: 'advanceOutcomeDtoSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'GET', path: '/api/works/:id/telemetry', surface: 'cli', input: { path: 'id: string', query: 'diagnosticQuerySchema', json: '—' }, success: { schema: 'diagnosticResponseSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 500] } },
-  { method: 'POST', path: '/api/works/:id/approve', surface: 'cli', input: { path: 'id: string', query: '—', json: 'approveRequestSchema' }, success: { schema: 'pipelineStateSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 500] } },
-  { method: 'GET', path: '/api/works/:id/artifacts/:kind/:chapter/versions/:version', surface: 'rest-agent-only', input: { path: 'id: string, kind: string, chapter: string, version: string', query: 'artifactId: string', json: '—' }, success: { schema: 'artifactSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/beat/approve', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'beatApproveRequestSchema' }, success: { schema: 'beatCommandResponseSchema', statuses: [200] }, error: { schema: 'beatCommandErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/beat/regenerate', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'beatRegenerateRequestSchema' }, success: { schema: 'beatCommandResponseSchema', statuses: [200] }, error: { schema: 'beatCommandErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/beat/select', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'beatVariantSelectionRequestSchema' }, success: { schema: 'beatVariantSelectionResponseSchema', statuses: [200] }, error: { schema: 'httpErrorSchema', statuses: [400, 404, 409, 413, 500] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/prose/approve', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'proseApproveRequestSchema' }, success: { schema: 'proseCommandResponseSchema', statuses: [200] }, error: { schema: 'proseCommandErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/prose/regenerate', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'proseRegenerateRequestSchema' }, success: { schema: 'proseCommandResponseSchema', statuses: [200] }, error: { schema: 'proseCommandErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'POST', path: '/api/works/:id/artifacts/prose/save', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'proseSaveRequestSchema' }, success: { schema: 'proseCommandResponseSchema', statuses: [200] }, error: { schema: 'proseCommandErrorSchema', statuses: [400, 404, 409, 413, 422, 500, 502, 503, 504] } },
-  { method: 'GET', path: '/api/works/:id/agent-config', surface: 'web+cli', input: { path: 'id: string', query: '—', json: '—' }, success: { schema: 'authorConfigViewSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 500] } },
-  { method: 'PUT', path: '/api/works/:id/agent-config', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'authorConfigSaveSchema' }, success: { schema: 'authorConfigReceiptSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 500] } },
-  { method: 'POST', path: '/api/works/:id/agent-files', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'agentFileUploadSchema' }, success: { schema: 'agentFileSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 500] } },
-  { method: 'GET', path: '/api/works/:id/agent-files/:fileId', surface: 'web+cli', input: { path: 'id: string, fileId: string', query: '—', json: '—' }, success: { schema: 'agentFileReadSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [404, 500] } },
-  { method: 'POST', path: '/api/works/:id/bad-examples', surface: 'web+cli', input: { path: 'id: string', query: '—', json: 'badExampleRequestSchema' }, success: { schema: 'badExampleSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 500] } },
-  { method: 'GET', path: '/api/works/:id/bad-examples', surface: 'web+cli', input: { path: 'id: string', query: 'chapter?: string, after?: string', json: '—' }, success: { schema: 'badExamplePageSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 500] } },
-  { method: 'GET', path: '/api/works/:id/bad-examples/:sampleId', surface: 'web+cli', input: { path: 'id: string, sampleId: string', query: '—', json: '—' }, success: { schema: 'badExampleSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [404, 500] } },
-  { method: 'GET', path: '/api/works/:id/setting-extensions/:requestId', surface: 'rest-agent-only', input: { path: 'id: string, requestId: string', query: '—', json: '—' }, success: { schema: 'settingExtensionResourceSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 500] } },
-  { method: 'POST', path: '/api/works/:id/setting-extensions', surface: 'rest-agent-only', input: { path: 'id: string', query: '—', json: 'settingExtensionProposeRequestSchema' }, success: { schema: 'settingExtensionReceiptSchema', statuses: [201] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 422, 500] } },
-  { method: 'POST', path: '/api/works/:id/setting-extensions/:requestId/approve', surface: 'rest-agent-only', input: { path: 'id: string, requestId: string', query: '—', json: 'settingExtensionActionRequestSchema' }, success: { schema: 'settingExtensionReceiptSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 422, 500] } },
-  { method: 'POST', path: '/api/works/:id/setting-extensions/:requestId/cancel', surface: 'rest-agent-only', input: { path: 'id: string, requestId: string', query: '—', json: 'settingExtensionActionRequestSchema' }, success: { schema: 'settingExtensionReceiptSchema', statuses: [200] }, error: { schema: 'apiErrorSchema', statuses: [400, 404, 409, 413, 422, 500] } },
-] as const satisfies readonly ProductionApiRouteInventoryRow[]
+export {
+  productionApiRouteInventory,
+  toOpenApiPath,
+  type ProductionApiRouteInventoryRow,
+  type ProductionApiSurface,
+} from '@agent4novel/contracts'
