@@ -255,9 +255,6 @@ importers:
       '@agent4novel/contracts':
         specifier: workspace:*
         version: link:../../packages/contracts
-      hono:
-        specifier: 4.13.3
-        version: 4.13.3
       mammoth:
         specifier: ^1.12.1
         version: 1.12.1
@@ -274,9 +271,6 @@ importers:
         specifier: ^19.0.0
         version: 19.2.8(react@19.2.8)
     devDependencies:
-      '@agent4novel/server':
-        specifier: workspace:*
-        version: link:../server
       '@types/react':
         specifier: ^19.0.0
         version: 19.2.18

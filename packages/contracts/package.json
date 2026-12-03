@@ -6,7 +6,8 @@
   "exports": {
     ".": "./src/index.ts",
     "./openapi": "./src/openapi.ts",
-    "./openapi.json": "./openapi.json"
+    "./openapi.json": "./openapi.json",
+    "./generated/api": "./src/generated/api.ts"
   },
   "scripts": {
     "test": "vitest run",

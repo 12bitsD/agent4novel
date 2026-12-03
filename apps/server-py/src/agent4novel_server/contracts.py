@@ -196,6 +196,10 @@ def _compile_pred(schema: dict[str, Any], schemas: dict[str, Any]) -> Callable[[
     if "anyOf" in schema:
         branches = [_compile_pred(sub, schemas) for sub in schema["anyOf"]]
         checks.append(lambda v, _b=branches: any(branch(v) for branch in _b))
+    if "allOf" in schema:
+        for sub in schema["allOf"]:
+            if sub:
+                checks.append(_compile_pred(sub, schemas))
     if not checks:
         return lambda _v: True
     if len(checks) == 1:
@@ -203,9 +207,60 @@ def _compile_pred(schema: dict[str, Any], schemas: dict[str, Any]) -> Callable[[
     return lambda v, _c=checks: all(check(v) for check in _c)
 
 
+def _without_keys(schema: dict[str, Any], removed: tuple[str, ...]) -> dict[str, Any]:
+    result = clone(schema)
+    result["required"] = [k for k in result.get("required") or [] if k not in removed]
+    for key in removed:
+        (result.get("properties") or {}).pop(key, None)
+    return result
+
+
+@lru_cache(maxsize=1)
+def _all_schemas() -> dict[str, Any]:
+    schemas = clone(json.loads(_default_openapi_path().read_text(encoding="utf-8"))["components"]["schemas"])
+    schemas["creativeLlmOutputSchema"] = {
+        "type": "object",
+        "properties": {
+            "directions": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 3,
+                "items": _without_keys(schemas["creativePackSchema"], ("directionId",)),
+            }
+        },
+        "required": ["directions"],
+        "additionalProperties": False,
+    }
+    schemas["outlineLlmOutputSchema"] = {
+        "type": "object",
+        "properties": {
+            "arcs": {
+                "type": "array",
+                "minItems": 3,
+                "maxItems": 8,
+                "items": {
+                    **_without_keys(schemas["outlineArcSchema"], ("arcId", "segments")),
+                    "properties": {
+                        **_without_keys(schemas["outlineArcSchema"], ("arcId", "segments"))["properties"],
+                        "segments": {
+                            "type": "array",
+                            "minItems": 2,
+                            "maxItems": 8,
+                            "items": _without_keys(schemas["outlineSegmentSchema"], ("segmentId",)),
+                        },
+                    },
+                },
+            }
+        },
+        "required": ["arcs"],
+        "additionalProperties": False,
+    }
+    return schemas
+
+
 @lru_cache(maxsize=1)
 def _compiled() -> dict[str, Callable[[Any], bool]]:
-    schemas = json.loads(_default_openapi_path().read_text(encoding="utf-8"))["components"]["schemas"]
+    schemas = _all_schemas()
     return {name: _compile_pred(schema, schemas) for name, schema in schemas.items()}
 
 
@@ -218,11 +273,7 @@ def fast_valid(schema_name: str, value: Any) -> bool:
 
 @lru_cache(maxsize=1)
 def _validators() -> dict[str, Draft202012Validator]:
-    document = json.loads(_default_openapi_path().read_text(encoding="utf-8"))
-    return {
-        name: Draft202012Validator(schema)
-        for name, schema in document["components"]["schemas"].items()
-    }
+    return {name: Draft202012Validator(schema) for name, schema in _all_schemas().items()}
 
 
 def openapi_document() -> dict[str, Any]:

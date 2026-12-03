@@ -1,13 +1,10 @@
-import { hc } from 'hono/client'
-import type { AppType } from '@agent4novel/server/api'
 import type {
   AgentFileUpload, AuthorConfigSave, BeatApproveRequest, BeatRegenerateRequest, BeatVariantSelectionRequest,
   CreativeDraftRequest, CreativeRegenerateRequest, SelectCreativeRequest, OutlineApprovalRequest, OutlineDraftRequest,
   ProseApproveRequest, ProseRegenerateRequest, ProseSaveRequest, SettingApproveRequest, SettingExtensionActionRequest,
-  SettingExtensionProposeRequest, StartChapterRequest, WorkCreateRequest, BadExampleRequest,
+  SettingExtensionProposeRequest, StartChapterRequest, WorkCreateRequest, BadExampleRequest, RpcRouteTree,
 } from '@agent4novel/contracts'
-
-const client = hc<AppType>('')
+import { rpcClient as client } from './rpc-client.js'
 
 const creativePack = {
   directionId: 'direction-1', title: '方向', hook: '钩子', tags: ['tag'], synopsis: '梗概',
@@ -74,8 +71,8 @@ void client.api.works[':id']['setting-extensions'][':requestId'].cancel.$post({ 
 
 type IsAny<T> = 0 extends (1 & T) ? true : false
 type Assert<T extends true> = T
-type _AppTypeIsNotAny = Assert<IsAny<AppType> extends false ? true : false>
-type _AppTypeHasRoutes = Assert<keyof AppType extends never ? false : true>
+type _RouteTreeIsNotAny = Assert<IsAny<RpcRouteTree> extends false ? true : false>
+type _RouteTreeHasRoutes = Assert<keyof RpcRouteTree extends never ? false : true>
 type Equal<A, B> = [A] extends [B] ? [B] extends [A] ? true : false : false
 type Input<F> = F extends (...args: infer Args) => infer _Result
   ? Args extends [infer First, ...infer _Rest] ? First : never
