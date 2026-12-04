@@ -256,7 +256,8 @@ class ReferenceModel:
             if stale and "skip_commit_precondition" not in self.mutations:
                 head_now = state.head(step_kind)
                 same_bucket_stale = any(
-                    ref[0] == step_kind and (head_now is None or head_now[0] != ref[1] or head_now[1] != ref[2])
+                    ref[0] == step_kind
+                    and (head_now is None or head_now[0] != ref[1] or head_now[1] != ref[2] or head_now[2] != "pending")
                     for ref in captured
                 )
                 code = "version-conflict" if same_bucket_stale else "upstream-changed"

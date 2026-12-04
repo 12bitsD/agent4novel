@@ -318,3 +318,63 @@ async def test_route_error_priority_and_command_observation_parity(tmp_path) -> 
             headers={"content-type": "application/json"},
         )
         assert surrogate.status_code == 400 and surrogate.json()["code"] == "bad-example-invalid"
+
+
+@pytest.mark.asyncio
+async def test_outbound_middleware_matches_all_parameterized_routes_and_fails_closed(tmp_path, monkeypatch) -> None:
+    import re
+
+    from agent4novel_server import app as app_module
+    from agent4novel_server.app import _route_response_schemas
+
+    app = create_app(data_dir=str(tmp_path / "data"), env={})
+    table = _route_response_schemas()
+    assert len(table) == 33
+    matched = 0
+    for route in app.routes:
+        path = getattr(route, "path", "")
+        if not path.startswith("/api/"):
+            continue
+        normalized = re.sub(r"\{[^}]+\}", "{}", path)
+        for method in getattr(route, "methods", ()):
+            assert (method, normalized) in table, f"unmatched route {method} {path}"
+            matched += 1
+    assert matched == 33
+
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        work = (await client.post("/api/works", json={"seed": "出口校验"})).json()
+        wid = work["id"]
+        monkeypatch.setattr(app_module, "work_view", lambda *_a, **_k: {"id": wid, "bogus": True})
+        bad_view = await client.get(f"/api/works/{wid}")
+        assert bad_view.status_code == 500 and bad_view.json()["code"] == "internal-error"
+
+        def broken_error(*_a, **_k):
+            raise KnownError("unexpected-unmapped-code", "x")
+
+        from agent4novel_server.errors import KnownError
+
+        monkeypatch.setattr(app.state.pipeline, "approve", broken_error)
+        bad_err = await client.post(f"/api/works/{wid}/approve", json={"kind": "caption"})
+        assert bad_err.status_code == 500 and bad_err.json()["code"] == "internal-error"
+
+
+@pytest.mark.asyncio
+async def test_missing_chapter_wrong_method_and_prose_artifact_semantics(tmp_path) -> None:
+    app = create_app(data_dir=str(tmp_path / "data"), env={})
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        work = (await client.post("/api/works", json={"seed": "边界"})).json()
+        base = f"/api/works/{work['id']}"
+        for path in (f"{base}/artifacts/beat/approve", f"{base}/artifacts/prose/save"):
+            missing_chapter = await client.post(path, json={"expectedArtifactId": "a", "expectedHeadVersion": 1})
+            assert missing_chapter.status_code == 400 and missing_chapter.json()["code"] == "unsupported-chapter", missing_chapter.text
+
+        wrong_method = await client.request("DELETE", base)
+        assert wrong_method.status_code == 404 and wrong_method.json()["code"] == "not-found"
+        assert "detail" not in wrong_method.json()
+
+    blank_prose_artifact = {
+        "id": "p1", "workId": "w1", "kind": "prose", "chapter": 1, "version": 1,
+        "content": {"text": "   "}, "humanStatus": "approved", "createdAt": "2026-12-04T05:00:00Z",
+    }
+    assert check_contract("proseArtifactSchema", blank_prose_artifact) != []
+    assert check_contract("proseArtifactSchema", {**blank_prose_artifact, "content": {"text": "正文"}}) == []

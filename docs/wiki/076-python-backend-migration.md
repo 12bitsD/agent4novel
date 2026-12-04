@@ -20,7 +20,7 @@ last_context_reviewed: "2026-12-04"
 - **读取时机**：修改后端 API、SQLite 存储、流水线、模型运行时、Web/CLI 传输类型或运行基准/形式化检验时。
 - **原始目的**：用户要求优化性能、精简一半代码且不破坏行为、把历史修复转为属性测试、提炼并形式化证明隐式不变量，且后端只允许使用 Python/Rust/C++；用户在 Plan mode 选择了 **Python FastAPI 契约等价重写**。
 - **实际落地**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx` + mypy/ruff）接管全部 33 条路由与 `run-step` worker；`apps/server` TS 包整体删除；Zod 契约由 `packages/contracts/src/openapi.ts` 确定性导出 `openapi.json`，Web 改由生成的 `RpcRouteTree` 驱动；建立 `formal/model_check.py` 穷尽式有界模型检验（`INV-01`..`INV-11` + 6 变异反例）及 TS `fast-check`（驱动真实 Python 进程）/ Python `hypothesis` 双侧差分属性测试。
-- **当前价值**：公开 HTTP 协议、错误优先级、命令观测回执、SQLite v5 schema/迁移、CAS、`A4N_SEED_DEMO` 与卷恢复完全兼容；生产对生产 `listWorks` p50 提速 4.68x、`saveProseCas` 1.91x；手写后端代码减少 57.4%，手写后端+契约减少 48.4%（派生产物口径见审计报告）。
+- **当前价值**：公开 HTTP 协议、错误优先级、命令观测回执、SQLite v5 schema/迁移、CAS、`A4N_SEED_DEMO` 与卷恢复完全兼容；生产对生产（开启全路由出口校验）`listWorks` p50 提速 4.44x、`approveOutline` 1.83x、`saveProseCas` 1.56x；手写后端代码减少 57.1%，手写后端+契约减少 48.2%（派生产物口径见审计报告）。
 - **后续变化**：无。
 - **代码入口**：`apps/server-py/src/agent4novel_server/{app,pipeline,store,contracts,llm,author_config,static_web,runner,seed,main}.py`；`packages/contracts/{openapi.json,src/openapi.ts,scripts/export-openapi.ts}`；`formal/model_check.py`。
 
@@ -48,8 +48,8 @@ last_context_reviewed: "2026-12-04"
 
 ## 测试与验证
 
-- Python：`uv run --directory apps/server-py pytest`（66 项，含 33 路由契约、历史属性、存储状态机差分、路由/运行时评审回归、真实子进程生命周期与录制失败路径）。
-- 形式化：`python3 -m unittest formal.test_model_check -v`（10 项）与 `python3 -m formal.model_check`（v2 穷尽 0 违例，6 变异全部检出）。
+- Python：`uv run --directory apps/server-py pytest`（70 项，含 33 路由契约、历史属性、存储状态机差分、路由/运行时评审回归、33 路由出口 fail-closed、真实子进程生命周期与录制失败路径）。
+- 形式化：`python3 -m unittest formal.test_model_check -v`（11 项）与 `python3 -m formal.model_check`（v2 穷尽 0 违例，6 变异全部检出）。
 - TS 与静态门禁：`pnpm test`（contracts 151、cli 254、web 256）、`pnpm typecheck`（mypy + tsc）、`pnpm lint`（ruff + eslint）、`pnpm build`。
 - 真实链路：真实 uvicorn 进程通过 `node scripts/http-contract-suite.mjs --url ...`（33 路由 / 127 断言）；`node scripts/production-smoke.mjs` 与 `node scripts/container-smoke.mjs`。
 - 性能与行数：见 [性能与代码量审计](../research/performance-baseline.md)。
@@ -67,8 +67,14 @@ last_context_reviewed: "2026-12-04"
 
 ## 上下文演进
 
-- 2026-12-04：建立页面，记录 Python FastAPI 迁移与验证证据。
+### 2026-12-04 — 双轴评审后契约等价与形式化补强
+
+- **触发证据**：独立 Standards/Spec 评审及修复后复审发现初版迁移存在命令错误包缺 `command` 回执、未完成 Beat 草稿再生被拒、Zod `.trim()`/`superRefine`/UTF-16 语义丢失、多路由错误优先级漂移、`A4N_SEED_DEMO` 漏移植、属性套件随 TS 后端误删，以及新增出口中间件因 OpenAPI `{id}` 与 FastAPI `{work_id}` 参数名不同而在 29/33 条路由跳过校验。
+- **原假设**：以为 OpenAPI 3.1 通用导出 + 编译谓词 + 黑盒套件即可天然保证与 TS Zod/Hono 逐分支等价，且路径模板可直接按字符串匹配。
+- **决定**：引入无 `ai` 依赖的确定性 Zod→OpenAPI 导出器（`pnpm openapi`），在 Python 编译谓词与扩展 `jsonschema` 两侧统一 UTF-16/`\Z`/`date-time`/`required` 路径与全部跨字段 `superRefine`；出口中间件对路径参数名归一化并对全部 `/api/*` 错误体强制 `httpErrorSchema` 守卫；命令校验与再生锁统一纳入 `_observe`；形式化模型扩展至 `INV-01`..`INV-11` 并由双侧差分属性测试对齐。
+- **影响**：33 路由错误码/状态/bodyLimit、损坏数据 500 fail-closed、作者配置与静态文件安全完全对齐 TS 基线；`mypy` + `ruff` 接入根门禁；行数与性能口径透明修正。
+- **上下文处理**：`replace` 初版未修复快照的测试计数与行数结论，保留初审判 `No` → 修复 → 复审的演进原因。
 
 ## 交接结论
 
-下一位 Agent 修改后端时直接改 `apps/server-py`，改动公开协议须同步 `packages/contracts/openapi.json` 并重跑 `node scripts/generate-ts-types.mjs`、Python/TS 测试、`formal` 模型检验与 production/container smoke。历史 TS 后端文件仅可从固定点 `1173a5d` 追溯，不再存在于工作区。
+下一位 Agent 修改后端时直接改 `apps/server-py`。改动公开协议或数据形状时先改 `packages/contracts/src/*.ts`（Zod）与 `route-inventory.ts`，再运行 `pnpm openapi` 重新生成 `packages/contracts/openapi.json` 与 `src/generated/api.ts`（不要手编辑生成物），按需补充 Python `_semantic_issues` 跨字段规则，并重跑 `pnpm test`、`pnpm typecheck`（mypy + tsc）、`pnpm lint`（ruff + eslint）、`python3 -m formal.model_check` 与 production/container smoke。历史 TS 后端文件仅可从固定点 `1173a5d` 追溯，不再存在于工作区。

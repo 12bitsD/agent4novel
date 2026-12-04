@@ -24,5 +24,5 @@
 ## 取舍与已验证事实
 
 - 端到端创作耗时仍受远程 LLM 吐字速度限制，换语言不会提速 100 倍；`ModelRuntime` 改用 `httpx` 连接池并支持 SSE 流式传输与普通 JSON 自适应（渐进 UI 展示与断连自动中止上游计费请求仍留待后续票据）。
-- 生产对生产（TS `node dist/start.js` vs Python FastAPI）同机 20 作品基准：`listWorks` p50 8.360ms → 1.787ms（4.68x）、`saveProseCas` 1.91x、`approveOutline` 1.75x、`saveOutlineCas` 1.64x；空 `health` 与静态首页因 ASGI 固定开销略慢。
-- 手写后端实现代码由 13,623 行降至 5,808 行（-57.4%）；手写后端 + 契约由 15,471 行降至 7,986 行（-48.4%）；派生的 `openapi.json` 为 9,380 行，计入派生产物物理行时总量上升，完整口径见 [性能与代码量审计](../research/performance-baseline.md)。
+- 生产对生产（TS `node dist/start.js` vs Python FastAPI，开启全部 33 路由出口校验）同机 20 作品基准：`listWorks` p50 8.360ms → 1.884ms（4.44x）、`approveOutline` 1.83x、`saveOutlineCas` 1.64x、`saveProseCas` 1.56x；空 `health` 与静态首页因 ASGI 固定开销略慢。
+- 手写后端实现代码由 13,623 行降至 5,838 行（-57.1%）；手写后端 + 契约由 15,471 行降至 8,016 行（-48.2%）；派生的 `openapi.json` 为 9,380 行，计入派生产物物理行时总量上升，完整口径见 [性能与代码量审计](../research/performance-baseline.md)。
