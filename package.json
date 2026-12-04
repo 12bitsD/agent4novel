@@ -5,12 +5,15 @@
   "type": "module",
   "packageManager": "pnpm@12.5.1",
   "scripts": {
-    "dev": "pnpm --parallel -r --if-present run dev",
+    "dev": "node scripts/dev.mjs",
+    "dev:server": "uv run --directory apps/server-py python -m agent4novel_server.main",
+    "dev:web": "pnpm --filter @agent4novel/web run dev",
     "cli": "pnpm -s --filter @agent4novel/cli run -s cli --",
-    "test": "pnpm -r --workspace-concurrency=1 --if-present run test --maxWorkers=2",
-    "typecheck": "pnpm -r --if-present run typecheck",
-    "build": "pnpm -r --if-present run build",
-    "lint": "eslint ."
+    "test": "uv run --directory apps/server-py pytest && python3 -m unittest formal.test_model_check && pnpm -r --workspace-concurrency=1 --if-present run test --maxWorkers=2",
+    "typecheck": "uv run --directory apps/server-py mypy src/agent4novel_server && pnpm -r --if-present run typecheck",
+    "build": "node scripts/generate-ts-types.mjs && pnpm -r --if-present run build",
+    "openapi": "pnpm --filter @agent4novel/cli exec tsx ../../packages/contracts/scripts/export-openapi.ts && node scripts/generate-ts-types.mjs",
+    "lint": "uv run --directory apps/server-py ruff check src tests ../../formal && eslint ."
   },
   "devDependencies": {
     "@eslint/js": "10.0.1",

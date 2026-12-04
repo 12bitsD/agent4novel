@@ -4,6 +4,7 @@
 
 <p align="center">
   <img src="https://img.shields.io/badge/Local--first-292724?labelColor=f7f4ee" alt="本地优先">
+  <img src="https://img.shields.io/badge/Python-3.13-292724?logo=python&logoColor=f7f4ee" alt="Python 3.13">
   <img src="https://img.shields.io/badge/Node.js-24.19.0-292724?logo=nodedotjs&logoColor=f7f4ee" alt="Node.js 24.19.0">
   <img src="https://img.shields.io/badge/pnpm-12.5.1-8a2d2d?logo=pnpm&logoColor=white" alt="pnpm 12.5.1">
   <img src="https://img.shields.io/badge/Docker-Compose-8a2d2d?logo=docker&logoColor=white" alt="Docker Compose">
@@ -35,6 +36,7 @@
 - **审阅与续写**：逐章审阅、编辑和重写；保留历史版本，由你决定何时开始下一章。
 - **写作配置**：设置文风、题材、爽点、模型和生成参数，也可上传 Prompt 与 Skill 指导文件。
 - **坏例收集**：标记正文选段并添加备注，保留当时原文与版本供回看。
+- **服务状态与运行观测**：页头显示本地服务连接与演示/真实模型状态；生成中显示等待时长，右侧「运行观测」可查看各节点真实耗时、Token、错误分类与追踪 ID（仅保留当前服务进程内记录，重启后清空）。
 - **本地保存**：作品、产物版本、配置和上传文件保存在本机，支持重启恢复与备份。
 
 <a id="快速开始"></a>
@@ -54,16 +56,17 @@ docker compose up --build -d --wait
 <details>
 <summary>从源码启动</summary>
 
-需要 **Node.js 24.19.0、pnpm 12.5.1**，适用于 macOS 和 Linux：
+后端使用 **Python 3.13 + FastAPI**（由 [uv](https://docs.astral.sh/uv/) 管理依赖），前端与 CLI 使用 **Node.js 24.19.0 + pnpm 12.5.1**，适用于 macOS 和 Linux：
 
 ```bash
 git clone https://github.com/12bitsD/agent4novel.git
 cd agent4novel
+uv sync --directory apps/server-py --frozen
 pnpm install --frozen-lockfile
 pnpm dev
 ```
 
-保持终端运行，打开 **[localhost:5173](http://localhost:5173)**。
+保持终端运行，打开 **[localhost:5173](http://localhost:5173)**（API 服务运行在 `localhost:8787`）。
 
 </details>
 

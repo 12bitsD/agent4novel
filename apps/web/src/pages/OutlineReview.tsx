@@ -5,7 +5,7 @@ import { approveOutline, getWork, saveOutlineDraft } from '../api.js'
 import { ConfirmDialog } from '../ConfirmDialog.js'
 import MaterialFrame, { type MaterialGuard } from '../MaterialFrame.js'
 import { materialWriteUnconfirmed } from '../material-operation.js'
-import { btnPrimary, btnSecondary, cardStyle, chipStyle, fieldStyle, smallBtnStyle } from '../ui.js'
+import { btnCompactClass, btnPrimaryClass, btnSecondaryClass, chipClass, fieldClass } from '../ui.js'
 import {
   addArc,
   addSegment,
@@ -150,7 +150,7 @@ export default function OutlineReview(props: {
             <button
               onClick={() => void doSave(s)}
               disabled={s.saving || s.approving}
-              style={btnSecondary}
+              className={btnSecondaryClass}
             >
               {s.saving ? '保存中……' : '保存草稿'}
             </button>
@@ -158,23 +158,24 @@ export default function OutlineReview(props: {
           <button
             onClick={() => setApproveCandidate(s)}
             disabled={s.saving || s.approving}
-            style={btnPrimary}
+            className={btnPrimaryClass}
           >
             {s.approving ? '通过中……' : '通过大纲 →'}
           </button>
       </>}>
       {/* 顶部:选定方向速览窄条(可折叠) */}
       {pack && (
-        <section style={{ ...cardStyle, marginBottom: 16, background: 'var(--bg-sunken)' }}>
+        <section className="card card-sunken" style={{ marginBottom: 16 }}>
           <button
             onClick={() => setPackOpen((v) => !v)}
             aria-expanded={packOpen}
-            style={{ ...smallBtnStyle, border: 'none', background: 'none', padding: 0 }}
+            className="btn btn-plain"
+            style={{ padding: 0, minHeight: 0 }}
           >
             {packOpen ? '▾' : '▸'} 选定方向:{pack.title}
           </button>
           {pack.tags.map((t) => (
-            <span key={t} style={{ ...chipStyle('accent'), marginLeft: 8 }}>
+            <span key={t} className={chipClass} style={{ marginLeft: 8 }}>
               {t}
             </span>
           ))}
@@ -215,12 +216,13 @@ export default function OutlineReview(props: {
                   value={arc.title}
                   placeholder="弧线名(如:退婚之辱)"
                   onChange={(e) => setS((cur) => editArc(cur, ai, { title: e.target.value }))}
-                  style={{ ...fieldStyle, fontSize: 18, fontWeight: 600 }}
+                  className={fieldClass}
+                  style={{ fontSize: 18, fontWeight: 600 }}
                 />
                 <div className="editor-tools">
-                  <button aria-label="弧线上移" onClick={() => setS((cur) => moveArc(cur, ai, -1))} style={smallBtnStyle}>↑</button>
-                  <button aria-label="弧线下移" onClick={() => setS((cur) => moveArc(cur, ai, 1))} style={smallBtnStyle}>↓</button>
-                  <button aria-label="删除弧线" onClick={() => setS((cur) => removeArc(cur, ai))} style={smallBtnStyle}>删</button>
+                  <button aria-label="弧线上移" onClick={() => setS((cur) => moveArc(cur, ai, -1))} className={btnCompactClass}>↑</button>
+                  <button aria-label="弧线下移" onClick={() => setS((cur) => moveArc(cur, ai, 1))} className={btnCompactClass}>↓</button>
+                  <button aria-label="删除弧线" onClick={() => setS((cur) => removeArc(cur, ai))} className={btnCompactClass}>删</button>
                 </div>
               </div>
             )}
@@ -244,7 +246,7 @@ export default function OutlineReview(props: {
                       rows={2}
                       value={arc[field]}
                       onChange={(e) => setS((cur) => editArc(cur, ai, { [field]: e.target.value }))}
-                      style={fieldStyle}
+                      className={fieldClass}
                     />
                   )}
                 </div>
@@ -280,12 +282,13 @@ export default function OutlineReview(props: {
                           value={seg.title}
                           placeholder="剧情点名"
                           onChange={(e) => setS((cur) => editSegment(cur, ai, si, { title: e.target.value }))}
-                          style={{ ...fieldStyle, fontWeight: 600 }}
+                          className={fieldClass}
+                          style={{ fontWeight: 600 }}
                         />
                         <div className="editor-tools">
-                          <button aria-label="剧情点上移" onClick={() => setS((cur) => moveSegment(cur, ai, si, -1))} style={smallBtnStyle}>↑</button>
-                          <button aria-label="剧情点下移" onClick={() => setS((cur) => moveSegment(cur, ai, si, 1))} style={smallBtnStyle}>↓</button>
-                          <button aria-label="删除剧情点" onClick={() => setS((cur) => removeSegment(cur, ai, si))} style={smallBtnStyle}>删</button>
+                          <button aria-label="剧情点上移" onClick={() => setS((cur) => moveSegment(cur, ai, si, -1))} className={btnCompactClass}>↑</button>
+                          <button aria-label="剧情点下移" onClick={() => setS((cur) => moveSegment(cur, ai, si, 1))} className={btnCompactClass}>↓</button>
+                          <button aria-label="删除剧情点" onClick={() => setS((cur) => removeSegment(cur, ai, si))} className={btnCompactClass}>删</button>
                         </div>
                       </div>
                       <textarea
@@ -294,21 +297,22 @@ export default function OutlineReview(props: {
                         value={seg.summary}
                         placeholder="这一段发生什么"
                         onChange={(e) => setS((cur) => editSegment(cur, ai, si, { summary: e.target.value }))}
-                        style={{ ...fieldStyle, marginBottom: 4 }}
+                        className={fieldClass}
+                        style={{ marginBottom: 4 }}
                       />
                       <input
                         aria-label={`弧线 ${ai + 1} 剧情点 ${si + 1} 落点`}
                         value={seg.outcome}
                         placeholder="落点:本段结束时局势变成什么样"
                         onChange={(e) => setS((cur) => editSegment(cur, ai, si, { outcome: e.target.value }))}
-                        style={fieldStyle}
+                        className={fieldClass}
                       />
                     </>
                   )}
                 </div>
               ))}
               {!readonly && (
-                <button onClick={() => setS((cur) => addSegment(cur, ai))} style={btnSecondary}>
+                <button onClick={() => setS((cur) => addSegment(cur, ai))} className={btnSecondaryClass}>
                   + 加一段
                 </button>
               )}
@@ -318,17 +322,17 @@ export default function OutlineReview(props: {
       })}
 
       {!readonly && (
-        <button onClick={() => setS((cur) => addArc(cur))} style={{ ...btnSecondary, marginBottom: 16 }}>
+        <button onClick={() => setS((cur) => addArc(cur))} className={btnSecondaryClass} style={{ marginBottom: 16 }}>
           + 加一条弧线
         </button>
       )}
 
       </fieldset>
       {(unconfirmed || s.conflict || externalReadonlyDraft) && <section className="setting-recovery" aria-label="操作结果核对">
-        <button type="button" style={btnSecondary} disabled={checking} onClick={() => void readCurrent()}>核对服务器内容</button>
+        <button type="button" className={btnSecondaryClass} disabled={checking} onClick={() => void readCurrent()}>核对服务器内容</button>
         {remote && <><p role="status">服务器当前版本 v{remote.version}，这是当前状态观察，不是原操作回执。</p>
           <details><summary>查看服务器材料</summary>{outlineContentSchema.parse(remote.content).arcs.map((item, index) => <div key={index}><h3>{item.title}</h3><p>{item.conflict}</p></div>)}</details>
-          <button type="button" style={btnSecondary} onClick={() => setLoadCandidate(remote)}>载入服务器内容</button></>}
+          <button type="button" className={btnSecondaryClass} onClick={() => setLoadCandidate(remote)}>载入服务器内容</button></>}
       </section>}
       {loadCandidate && <ConfirmDialog title="载入服务器内容？" description="载入会放弃本页编辑，采用服务器当前版本。已经发出的操作可能继续处理，此操作不会撤销它。" cancelLabel="继续编辑" confirmLabel="放弃本页并载入" onCancel={() => setLoadCandidate(null)} onConfirm={() => {
         operationSequence.current++; commandBusy.current = false; frozenOperation.current = null

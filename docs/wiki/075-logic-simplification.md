@@ -2,13 +2,13 @@
 wiki_id: "075"
 ticket: 75
 ticket_state: active
-context_state: current
-summary: "后端与 CLI 分支和链式简写治理，保持 feature、协议与性能操作计数不变"
+context_state: historical
+summary: "后端与 CLI 分支和链式简写治理，保持 feature、协议与性能操作计数不变（TS 后端已由 076 Python 实现接替）"
 topics: ["readability", "refactoring", "performance", "reliability"]
 code_paths: ["apps/server/src/**", "apps/cli/src/**", "apps/server/src/command-observation.ts", "apps/server/src/pipeline/consume-guards.ts"]
 symbols: ["missingOutputState", "observeCommand", "approvedUpstream", "handleCommand", "readbackCommand", "createWorkerContext", "parseRange"]
 inherits: ["068", "069", "070", "071", "072"]
-changed_by: []
+changed_by: ["076"]
 read_when: ["simplify-backend-logic", "reduce-nested-branches", "review-readability-refactor"]
 last_context_reviewed: "2026-11-17"
 ---

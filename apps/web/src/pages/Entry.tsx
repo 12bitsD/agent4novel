@@ -3,12 +3,10 @@ import { seedCharBudget, type WorkCreateRequest } from '@agent4novel/contracts'
 import { createWork, getConfig } from '../api.js'
 import type { AppConfig } from '../api.js'
 import { ACCEPTED_FILE_TYPES, parseFile } from '../file-parser.js'
-import { btnPrimary, btnSecondary, fieldStyle } from '../ui.js'
+import { btnCompactClass, btnPrimaryClass, btnSecondaryClass, fieldClass } from '../ui.js'
 import { ConfirmDialog } from '../ConfirmDialog.js'
+import { useOptionalServiceStatus } from '../ServiceStatus.js'
 
-const mainFieldStyle: React.CSSProperties = { ...fieldStyle, padding: 12, fontSize: 15 }
-
-// 超长素材预提示(#3c 决策 17):截断统一收在 server prompt 组装处,前端只提前告知;budget 单源在 contracts
 const SEED_WARN_CHARS = seedCharBudget
 
 export default function Entry({
@@ -49,11 +47,16 @@ export default function Entry({
   const fileRef = useRef<HTMLInputElement>(null)
   const fieldId = useId()
 
+  const service = useOptionalServiceStatus()
   useEffect(() => {
+    if (service) {
+      if (service.config) setConfig(service.config)
+      return
+    }
     getConfig()
       .then(value => { if (active.current && !navigated.current) setConfig(value) })
       .catch(() => {})
-  }, [])
+  }, [service, service?.config])
 
   const cancelFileReception = () => {
     parseEpoch.current++; pendingFiles.current = 0
@@ -131,7 +134,7 @@ export default function Entry({
     <main className="entry-page">
       <button
         onClick={() => { if (hasLocalInput || busy || creationUnknown || readingFiles > 0) setLeaving(true); else leave() }}
-        style={{ ...btnSecondary, padding: '4px 10px', fontSize: 13, marginBottom: 16 }}
+        className={btnCompactClass} style={{ marginBottom: 16 }}
       >
         ← 返回书架
       </button>
@@ -152,13 +155,13 @@ export default function Entry({
         <label className="field-label" htmlFor={`${fieldId}-material`}>创作素材</label>
         <textarea
           id={`${fieldId}-material`}
-          className="entry-material"
+          className={`${fieldClass} entry-material`}
           value={text}
           disabled={busy || newIntent !== null}
           onChange={(e) => { if (creationPhase.current !== 'submitting' && creationPhase.current !== 'done') setText(e.target.value) }}
           placeholder="一句话脑洞，或整段设定 / 主线 / 模板文本……"
           rows={10}
-          style={mainFieldStyle}
+          style={{ padding: 12, fontSize: 15 }}
         />
         {text.length > SEED_WARN_CHARS && (
           <p className="status-message" role="status">
@@ -166,7 +169,7 @@ export default function Entry({
           </p>
         )}
         <div className="action-row" style={{ marginTop: 12 }}>
-          <button disabled={busy || newIntent !== null} onClick={() => fileRef.current?.click()} style={btnSecondary}>
+          <button disabled={busy || newIntent !== null} onClick={() => fileRef.current?.click()} className={btnSecondaryClass}>
             上传文档
           </button>
           <input
@@ -178,29 +181,29 @@ export default function Entry({
             onChange={(e) => { onFiles(e.target.files); e.target.value = '' }}
           />
           <small className="page-lede">TXT / MD / DOCX / PDF</small>
-          {readingFiles > 0 && <span role="status">正在读取素材文件…（{readingFiles}）<button type="button" style={btnSecondary} onClick={cancelFileReception}>取消本页追加</button></span>}
+          {readingFiles > 0 && <span role="status">正在读取素材文件…（{readingFiles}）<button type="button" className={btnSecondaryClass} onClick={cancelFileReception}>取消本页追加</button></span>}
           {notice && <span role="status" style={{ color: 'var(--ok)' }}>{notice}</span>}
         </div>
         <label className="field-label" htmlFor={`${fieldId}-title`} style={{ marginTop: 24 }}>作品标题（可选）</label>
         <input
           id={`${fieldId}-title`}
+          className={fieldClass}
           value={title}
           disabled={busy || newIntent !== null}
           onChange={(e) => { if (creationPhase.current !== 'submitting' && creationPhase.current !== 'done') setTitle(e.target.value) }}
           placeholder="标题（可选，留空取开头）"
-          style={{ ...mainFieldStyle, padding: 10 }}
         />
         {error && <p role="alert" className="status-message status-error">{error}</p>}
         {creationUnknown && creationPhase.current !== 'done' && <div className="status-message" role="status">
           <p>有创建结果尚未确认。先前请求可能已创建作品；本页没有精确查询或安全重试能力。请先回书架核对，开始新的创建可能产生重复作品。</p>
-          <button type="button" disabled={busy || readingFiles > 0} style={btnSecondary} onClick={askNewCreation}>开始一次新的创建</button>
+          <button type="button" disabled={busy || readingFiles > 0} className={btnSecondaryClass} onClick={askNewCreation}>开始一次新的创建</button>
         </div>}
         <div className="action-row entry-submit" style={{ marginTop: 24 }}>
           <p className="page-lede">创建作品后，在工作台生成并审阅创作方向。</p>
-          <button onClick={() => void submit()} disabled={busy || readingFiles > 0 || creationPhase.current !== 'idle'} style={btnPrimary}>
+          <button onClick={() => void submit()} disabled={busy || readingFiles > 0 || creationPhase.current !== 'idle'} className={btnPrimaryClass}>
             {busy ? '处理中……' : '开始创作'}
           </button>
-          {busy && <button type="button" style={btnSecondary} onClick={stopWaiting}>停止等待并保留输入</button>}
+          {busy && <button type="button" className={btnSecondaryClass} onClick={stopWaiting}>停止等待并保留输入</button>}
         </div>
       </section>
       {leaving && <ConfirmDialog title={creationUnknown || busy ? '离开创建结果未确认的页面？' : '离开未创建的作品？'} description={creationUnknown || busy ? '创建请求可能继续处理。离开会放弃本页输入，之后可从书架核对作品；不会取消服务器创建。' : '素材和标题尚未提交。离开会放弃本页输入。'}

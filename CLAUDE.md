@@ -5,35 +5,36 @@ This file provides guidance to Claude Code (claude.ai/code) when working with co
 ## Commands
 
 ```bash
-pnpm install          # pnpm workspaces (apps/* + packages/*)
-pnpm dev              # server :8787 (tsx watch) + web :5173 (vite), in parallel
-pnpm test             # vitest, all workspaces; fully faked, never networked
-pnpm typecheck
-pnpm build
+uv sync --directory apps/server-py --frozen  # Python 3.13 backend deps (FastAPI + httpx + jsonschema)
+pnpm install          # pnpm workspaces (apps/cli, apps/web + packages/contracts)
+pnpm dev              # Python FastAPI server :8787 + web :5173 (vite), in parallel
+pnpm test             # pytest + hypothesis, formal model check, vitest + fast-check; never networked
+pnpm typecheck        # mypy (apps/server-py) + tsc (contracts, cli, web)
+pnpm lint             # ruff (Python + formal) + eslint (TS)
+pnpm build            # regenerate TS types from OpenAPI + build web
+pnpm openapi          # deterministically export Zod contracts -> packages/contracts/openapi.json -> TS types
 pnpm -s cli <cmd>     # CLI for driving the whole pipeline (or ./apps/cli/bin/a4n, cleaner stdout)
 ```
 
 The project ships an end-to-end operating skill at `.claude/skills/agent4novel-drive/SKILL.md`. Read it before starting the app, changing model configuration, running CLI cases, or diagnosing LLM failures.
 
-Before planning, implementing, debugging, or reviewing existing behavior, use `.claude/skills/agent4novel-wiki/SKILL.md` to locate the minimum relevant ticket context. Use the same skill when creating or updating `docs/wiki/` so design intent and change reasons survive implementation.
+Before planning, implementing, debugging, or reviewing existing behavior, use `.claude/skills/agent4novel-wiki/SKILL.md` to locate the minimum relevant ticket context (start with `docs/wiki/076-python-backend-migration.md` for backend/contract work). Use the same skill when creating or updating `docs/wiki/` so design intent and change reasons survive implementation.
 
-Run a single test: `pnpm --filter @agent4novel/server exec vitest run test/pipeline.test.ts` (or `@agent4novel/web`, `@agent4novel/contracts`).
+Run a single test: `uv run --directory apps/server-py pytest tests/test_pipeline.py`, `python3 -m unittest formal.test_model_check -v`, or `pnpm --filter @agent4novel/contracts exec vitest run test/openapi-contract.test.ts` (also `@agent4novel/web`, `@agent4novel/cli`).
 
-Model runtime rules live in `docs/wiki/016-model-runtime-provider-config.md`; use the Wiki skill to read only the relevant configuration, provider, credential, URL, or timeout section. Never put a credential inline in a command or print `.env.local`.
+Model runtime rules live in `docs/wiki/016-model-runtime-provider-config.md` (runtime implementation moved to Python in Wiki 076); use the Wiki skill to read only the relevant configuration, provider, credential, URL, or timeout section. Never put a credential inline in a command or print `.env.local`.
 
 ## Architecture
 
-pnpm monorepo: `packages/contracts` (zod schemas + types, the shared contract), `apps/server` (Hono + Vercel AI SDK v7, `@ai-sdk/deepseek` + `@ai-sdk/openai-compatible`), `apps/web` (React 19 + Vite: 书架 Bookcase / 统一入口 Entry / 创作界面 Workspace). Contracts exports raw `.ts` — no build step.
+Monorepo: `apps/server-py` (Python 3.13 + FastAPI + `sqlite3` + `httpx`, the only backend, ADR-0004), `packages/contracts` (Zod schemas + deterministic OpenAPI 3.1 exporter `src/openapi.ts` → `openapi.json` → `src/generated/api.ts`), `apps/web` (React 19 + Vite, OpenAPI-typed `rpc-client.ts`), `apps/cli` (Node/TS CLI; `run-step` delegates to `agent4novel_server.runner`), and `formal/` (stdlib bounded model checker). The old TypeScript backend `apps/server` was removed in Wiki 076.
 
 The system is a **human-in-the-loop pipeline**: machines generate, the author gates everything. Three core pieces:
 
-- **Pipeline** (`apps/server/src/pipeline/pipeline.ts`) — the orchestrator and the only owner of flow control. Steps run in a fixed `PipelineDefinitionEntry[]` order; each entry declares `outputKind` and optional `consumes` (explicit upstream deps — latest version must be `approved`) / `gateAfter` (output lands as `pending`, next step blocked until approved) / `gateBefore`. Stage (`ready | blocked | awaiting-approval | complete`) is **derived from artifact status**, not stored. `advance()` is chained (runs auto-approved steps until the next gate) under a per-work mutex, and returns an exhaustive outcome (`advanced | awaiting-approval | complete | failed`).
-- **Steps** (`apps/server/src/steps/`) — contract-bound AI generations executed via `runStep`, which zod-validates both input and output. Steps don't know their position in the pipeline. Prompts live in `steps/skills/<step>/SKILL.md` files (ADR-0002) — prompt iteration never touches code. Real steps call the model via `steps/llm-call.ts` (`generateObject` + provider-available JSON mode + local schema validation + timeout + typed LLM errors); oversized seeds are truncated there, in one place.
-- **Artifacts** (`store/`) — append-only version chains keyed by `{kind, chapter?}`; `appendArtifact` bumps `version`, old versions stay. For `creative`: saving a draft = new version + `pending`; explicitly selecting a direction = single-direction new version + `approved`.
+- **Pipeline** (`apps/server-py/src/agent4novel_server/pipeline.py`) — the orchestrator and the only owner of flow control. Steps run in fixed `production_definition()` order (`caption` → `creative` → `outline` → `setting` → `beat` → `prose`, repeating per chapter). Each entry declares `outputKind`, `consumes` (latest upstream version must be `approved`), and optional `gateAfter` (lands `pending`, blocks downstream until approved). Stage (`ready | blocked | awaiting-approval | complete`) is **derived from artifact status**, not stored. `advance()` runs auto-approved steps until the next gate under a per-work mutex, and returns an exhaustive outcome (`advanced | awaiting-approval | complete | failed`). Blocking SQLite/fsync calls are offloaded to worker threads so the event loop stays responsive.
+- **Steps & ModelRuntime** (`steps.py`, `llm.py`) — contract-bound generations. Prompts live in `agent4novel_server/skills/<step>/SKILL.md` (ADR-0002). `ModelRuntime` calls OpenAI-compatible `/chat/completions` via pooled `httpx` (`stream: true` with SSE/JSON auto-detection, Markdown fence stripping, JSON mode + compiled contract validation, total wall-clock `asyncio.timeout`, `maxRetries=0`, redacted telemetry).
+- **Contracts & Artifacts** (`contracts.py`, `store.py`, `app.py`) — `contracts.py` compiles `openapi.json` into fast native predicates (`fast_valid`) preserving Zod `.trim()`, UTF-16 lengths, `\Z` regexes, `date-time` and all cross-field `superRefine` rules, falling back to an extended `jsonschema` validator for `issues`. `SqliteStore` (SQLite v5, single implementation for file and `:memory:`) enforces append-only version chains keyed by `{kind, chapter?}` and transactional CAS preconditions. `app.py` validates outbound responses against the route's OpenAPI schema.
 
-The deliberate runtime seams are **storage** (`WorkStore` interface — `InMemoryStore` now, `SQLiteStore` planned in issue #9), **step implementation** (FakeStep/RealStep), and **model runtime** (`ModelRuntime` in `steps/llm.ts`, backed by an AI SDK provider registry). `A4N_MODEL` supplies the startup default; `Work.config.model` is the internal per-work override seam, with no public UI/API yet. Tests use fakes or mocked transports and never call a real provider.
-
-The current pipeline definition wires `caption` (提炼稿, auto-approved) → `creative` (创意稿 direction packs, `gateAfter` = compare view) → `outline` (大纲, `gateAfter` = review). Assembly lives in `apps/server/src/start.ts`; `apps/server/src/index.ts` only loads `.env.local` before dynamically importing it. Setting/beat/prose contracts exist but their steps are not yet registered.
+Tests use `fake_steps()` (demo mode), `httpx.MockTransport`, and temporary SQLite directories, and never call a real provider.
 
 ## Data model
 

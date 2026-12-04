@@ -5,12 +5,12 @@ ticket_state: done
 context_state: mixed
 summary: "WorkStore接入SQLite，保留全部版本、事务条件写入与真实进程重启恢复。"
 topics: ["sqlite", "persistence", "transactions", "restart-recovery"]
-code_paths: ["apps/server/src/store/**", "apps/server/src/start.ts", "apps/server/src/pipeline/pipeline.ts", "apps/server/src/routes/works.ts"]
-symbols: ["WorkStore", "SqliteStore", "AppendOptions", "StoreContractError"]
+code_paths: ["apps/server-py/src/agent4novel_server/store.py", "apps/server-py/src/agent4novel_server/sqlite_schema.py", "apps/server-py/src/agent4novel_server/seed.py"]
+symbols: ["SqliteStore", "StoreContractError", "create_works_if_empty", "seed_demo"]
 inherits: ["019", "006", "002"]
-changed_by: ["033", "007", "008", "046"]
+changed_by: ["033", "007", "008", "046", "076"]
 read_when: ["implement-storage-adapter", "recover-persisted-work", "change-database-schema"]
-last_context_reviewed: "2026-09-30"
+last_context_reviewed: "2026-12-04"
 ---
 
 # 009 — SQLite 持久化
@@ -21,8 +21,8 @@ last_context_reviewed: "2026-09-30"
 - **原始目的**：[#9](https://github.com/12bitsD/agent4novel/issues/9) 将内存存储替换成 SQLite，作品重启不丢。
 - **实际落地**：生产装配使用SQLite；保存全部产物版本、状态和输入依据，正常退出及强制终止后的CLI多章恢复已验证；[PR36](https://github.com/12bitsD/agent4novel/pull/36)已合并、#9已关闭，终止状态见[完成评论](https://github.com/12bitsD/agent4novel/issues/9#issuecomment-5897744738)。
 - **当前价值**：继承 #19 共享验证和 #6 多章/CAS/输入引用；短事务提交，模型调用在事务外。
-- **后续变化**：[Wiki033](./033-local-docker-ci.md)已验证容器与整个数据目录卷；[Wiki007](./007-author-agent-config.md)将严格v1事务迁移v2，新增配置版本/文件元数据，文本仍在文件中。[Wiki008](./008-bad-example-collection.md)再事务迁移v3并保存不可变坏例快照。本票原v1设计和审核保留为历史，当前形状见schema。
-- **代码入口**：WorkStore、SQLite适配器、生产装配、旧路由/流水线的复合写入。
+- **后续变化**：[Wiki033](./033-local-docker-ci.md)已验证容器与整个数据目录卷；[Wiki007](./007-author-agent-config.md)将严格v1事务迁移v2，新增配置版本/文件元数据，文本仍在文件中。[Wiki008](./008-bad-example-collection.md)再事务迁移v3并保存不可变坏例快照；[Wiki017](./017-setting-evolution.md)迁移v4、[Wiki068](./068-sqlite-read-scaling.md)迁移v5；[Wiki076](./076-python-backend-migration.md)将存储实现迁至 Python `SqliteStore`（标准库 `sqlite3`，`:memory:` 与文件单实现，删除 `InMemoryStore`），物理 v5 schema 与 v1–v5 严格迁移不变，`A4N_SEED_DEMO=1` 由 `seed.py` 在空库事务播种。本票原v1设计和审核保留为历史，当前形状见schema。
+- **代码入口**：`apps/server-py/src/agent4novel_server/store.py`（`SqliteStore`）、`sqlite_schema.py`、`seed.py`。
 
 ## 设计目的
 

@@ -4,7 +4,7 @@
 
 核心读者是规划、实现、调试和评审本项目的 Agent。默认先按 `.claude/skills/agent4novel-wiki/SKILL.md` 检索并读取 `Agent Context`，只有任务需要时才展开技术方案或历史。
 
-恢复项目进度时，先读 [交接快照的当前里程碑与验证边界](../handoff.md#当前里程碑与验证边界)，再按本页索引进入相关 ticket。首章闭环、续章及完整 MVP 的完成状态分别核对 [#22](https://github.com/12bitsD/agent4novel/issues/22)、[#6](https://github.com/12bitsD/agent4novel/issues/6) 和 [#1](https://github.com/12bitsD/agent4novel/issues/1)。MVP 后的已交付增量见 [Wiki 051](./051-node-iteration-records.md)、[Wiki 046](./046-sqlite-concurrent-initialization.md)、[Wiki 012](./012-creative-regeneration.md) 和 [Wiki 020](./020-beat-variant-compare.md)。当前 Kimi 候选从 [#60](https://github.com/12bitsD/agent4novel/issues/60) 与 [Wiki 060](./060-kimi-provider.md) 进入；后续顺序见 [第二期路线](../plans/mvp-phase2-roadmap.md)。
+恢复项目进度时，先读 [交接快照的当前里程碑与验证边界](../handoff.md#当前里程碑与验证边界)，再按本页索引进入相关 ticket。首章闭环、续章及完整 MVP 的完成状态分别核对 [#22](https://github.com/12bitsD/agent4novel/issues/22)、[#6](https://github.com/12bitsD/agent4novel/issues/6) 和 [#1](https://github.com/12bitsD/agent4novel/issues/1)。后端治理从 [Wiki 068](./068-sqlite-read-scaling.md)–[Wiki 072](./072-runtime-static-lifecycle.md) 与 [Wiki 075](./075-logic-simplification.md) 进入；Web↔Server 类型化传输见 [Wiki 015](./015-hono-rpc.md)；作者编稿台、服务状态、运行观测与动效一致性见 [Wiki 049](./049-author-workbench.md)；后续顺序见 [第二期路线](../plans/mvp-phase2-roadmap.md)。
 
 ## 读者与内容边界
 
@@ -174,7 +174,7 @@ Agent 默认自主判断保留、压缩或替换；可能损失原始目的、�
 | [021 章节重生](./021-chapter-regeneration.md) | [#21](https://github.com/12bitsD/agent4novel/issues/21) | current | 通过后历史章两阶段重生、历史 Artifact Harness 读取与连续性提示 |
 | [022 第一章正文](./022-prose-generation-review.md) | [#22](https://github.com/12bitsD/agent4novel/issues/22) | mixed | 首章生成／自动保存／整章重写／通过后编辑 |
 | [025 CLI 命令发现与参数校验](./025-cli-command-safety.md) | [#25](https://github.com/12bitsD/agent4novel/issues/25) | current | 帮助零副作用、严格参数与安全 usage |
-| [033 本机 Docker 与 CI](./033-local-docker-ci.md) | [#33](https://github.com/12bitsD/agent4novel/issues/33) | current | 同源生产服务、整个数据目录卷、容器恢复与无密钥 CI |
+| [033 本机 Docker 与 CI](./033-local-docker-ci.md) | [#33](https://github.com/12bitsD/agent4novel/issues/33) | mixed | 同源生产服务、整个数据目录卷、容器恢复与无密钥 CI（运行时由 076 切至 Python） |
 | [035 黑白灰写作工作台](./035-frontend-design.md) | [#35](https://github.com/12bitsD/agent4novel/issues/35) | mixed | 已交付的 B/C 视觉、主题选择与像素品牌；阅读比例与目录断点后续由 047 细化 |
 | [041 README 与 MVP 清点交接](./041-readme-mvp-handoff.md) | [#41](https://github.com/12bitsD/agent4novel/issues/41) | current | 用户入口、清点文档及三项待修复边界的发布 |
 | [043 MVP 复审边界修复](./043-mvp-review-boundary-fixes.md) | [#43](https://github.com/12bitsD/agent4novel/issues/43) | current | 配置导航、原起章基线和静态文件规范路径 |
@@ -190,4 +190,5 @@ Agent 默认自主判断保留、压缩或替换；可能损失原始目的、�
 | [072 静态资源与启动退出边界](./072-runtime-static-lifecycle.md) | [#72](https://github.com/12bitsD/agent4novel/issues/72) | current | 异步静态校验、资产缓存与真实 listen/shutdown 证据 |
 | [073 模型取消传播与 shutdown（阻塞）](./073-model-cancellation.md) | [#73](https://github.com/12bitsD/agent4novel/issues/73) | current | 等 #15/#69 基线；断连 signal、锁释放与 append 边界设计 |
 | [074 RPC 请求边界与生产构建硬化（阻塞）](./074-rpc-build-hardening.md) | [#74](https://github.com/12bitsD/agent4novel/issues/74) | current | 等 #15/#73 基线；bounded body、写限额与 staging 构建 |
-| [075 后端逻辑简化](./075-logic-simplification.md) | [#75](https://github.com/12bitsD/agent4novel/issues/75) | current | 分支与链式简写治理，保持 feature 与性能验收 |
+| [075 后端逻辑简化](./075-logic-simplification.md) | [#75](https://github.com/12bitsD/agent4novel/issues/75) | historical | TS 后端分支与链式简写治理（TS 后端已由 076 移除） |
+| [076 Python FastAPI 后端迁移与形式化治理](./076-python-backend-migration.md) | 本地预留 #76 | current | Python FastAPI 后端、OpenAPI 单一契约、属性测试与有界形式化检验 |

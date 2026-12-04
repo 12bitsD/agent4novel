@@ -1,6 +1,6 @@
 # Handoff — agent4novel 会话接力快照
 
-> 用途：context compaction / 新会话接力。最后更新：2026-11-17。本机 MVP 已发布；#35/PR45、#47/PR48 与 #49/PR50 已关闭/合并（本轮 GitHub 回读）。当前进入 MVP 后第二期；#12、#20、#51、#46 已合并关闭。#60 Kimi provider 已合并关闭。#21 章节重生已完成：允许历史章重生，后续章保留并只提示连续性；#21/PR62 已合并关闭。#18 冲突设计已完成：Setting 前非阻断旁路、作者 disposition 和显式上下文。#17 设定扩展已按 Loop 完成并合入 main（PR65、CI 与 issue close 已回读）；原两个恶意持久 JSON 篡改硬化风险已由 #70 关闭，见 Wiki017/Wiki070。下一步是先对齐 #15 Hono RPC 技术整理；实现尚未获 Human 确认。#28/#29 与长篇质量评估保持后置。2026-11-13 起启动 #67 后端性能与稳定性治理：#68-#72 已在独立分支完成实现、定向回归、三轴审查和全量门禁；#75 后端逻辑简化已形成全量验证与独立复审候选；#73/#74 等 #15 基线固定。默认仅本地交付，不 push、不远端 merge、不关闭票据。
+> 用途：context compaction / 新会话接力。最后更新：2026-12-04。**2026-12-04 在本地分支 `feat/python-backend-governance` 完成 Python FastAPI 后端等价迁移与形式化治理（见 [Wiki 076](./wiki/076-python-backend-migration.md) 与 [ADR-0004](./adr/0004-python-fastapi-backend.md)）**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx` + uv + mypy/ruff）接管全部 33 条路由与 `run-step` worker，原 `apps/server` TS 包整体删除；Zod 契约由 `pnpm openapi` 确定性导出 `packages/contracts/openapi.json`，Web 由其生成的 `RpcRouteTree` 驱动；`formal/model_check.py` 覆盖 `INV-01`..`INV-11` 与 6 类变异反例，TS `fast-check`（驱动真实 Python 进程）与 Python `hypothesis` 做差分验证。生产对生产基准（开启全路由出口校验）：`listWorks` p50 8.360ms → 1.884ms（4.44x）、`approveOutline` 1.83x、`saveProseCas` 1.56x；手写后端代码减少 57.1%，手写后端+契约减少 48.2%（派生产物口径见 [审计报告](./research/performance-baseline.md)）。#28/#29 与长篇质量评估保持后置。默认仅本地交付，未 push、未建 PR、未关闭票据。
 > 分工：词汇表看 CONTEXT.md；数据模型看 docs/schema.md；每票工程上下文看 docs/wiki/NNN-*.md；完成闸门看 docs/agents/ticket-completion-checklist.md；本文件只管「项目现在到哪了、下一步是什么、哪些决策不能丢」。消费或更新 Wiki 时使用 `.claude/skills/agent4novel-wiki/SKILL.md`。
 
 ## Primary Request and Intent
@@ -16,7 +16,7 @@
 
 ## 当前里程碑与验证边界
 
-此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。通用任意历史全文和浏览器历史协议未新增；#21 仅新增按精确 ID/version 读取 Beat/Prose 历史版本。当前第二期的范围、顺序和非目标集中在 [第二期路线](./plans/mvp-phase2-roadmap.md)。#21 的实现、CI、远端 main 和 issue close 已完成；#18 只完成设计，不提供冲突检测代码能力；#17 已由 [PR65](https://github.com/12bitsD/agent4novel/pull/65) 合入并关闭，当前下一票为尚未获 Human 实施确认的 #15 技术整理。#67 治理的本地交付入口为 Wiki068-072；#73 模型取消与 #74 RPC/构建硬化仍需等 #15 形成已提交基线。
+此前 #49 的范围与工程证据从 [Wiki049](./wiki/049-author-workbench.md) 进入，已随 PR50 合入；2026-11-27 的服务状态、运行观测、语义类与动效接续上下文亦记录于 Wiki049，RPC 基线合并见 [Wiki015](./wiki/015-hono-rpc.md)。六种材料的保存差异、显式续章、原文/UTF-16、配置和坏例保护继续有效；打开/浏览作品仍只发一次 `GET /works/:id`，「运行观测」首次展开才按需读取 `/telemetry`。新大纲通过绑定作者所见 ID/版本；旧通用通过命令仍读取服务端当前 head。#67 治理与 #75 已在 main；#73 模型取消与 #74 RPC/构建硬化可在 `feat/frontend-integration-polish` 的 #15 基线上独立实施，不在本轮前端任务中夹带。
 
 **本机 MVP 已发布，整体验证与边界从 [Wiki001](./wiki/001-mvp-acceptance.md) 进入。** 2026-10-03 回读 #1 及 #6/#19/#9/#33/#7/#8 均已关闭，对应 PR 均已合并；[PR40](https://github.com/12bitsD/agent4novel/pull/40) 对应源提交的 CI 与 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/36727036119) 均成功。文档 #41/PR42、修复 #43/PR44 与视觉 #35/PR45 也已关闭/合并；#47/#49 的后续交接分别见 Wiki047 与 Wiki049。#35 的 [main CI](https://github.com/12bitsD/agent4novel/actions/runs/37100590655/attempts/2) 最终成功；其首轮 SQLite 并发初始化失败由 #46 独立跟踪，重试通过不表示该竞争已修复。关闭记录证明交付状态，不能消除未来新发现。
 
@@ -67,17 +67,17 @@
 - **生成参数**：LongCat 默认 thinking disabled、temperature 0.9、topP 0.95，生产链和独立节点共用 ModelRuntime；单节点 config-file 可设置模型与参数，显式 CLI flag 逐字段优先。topK 明确拒绝，telemetry 记录实际公开参数。完整覆盖、provider 和 timeout 契约只看 [Wiki 016](./wiki/016-model-runtime-provider-config.md#生成参数与单节点覆盖)。
 - **#5 继承边界**：本页编辑、整份再生、同版本通过、UUID身份与请求关联诊断继续保留；“通过并生成正文”按钮在 #22 接到 Prose，#6 将同一双关卡推广到各章，不开放已通过章纲回改。Beat与Prose契约分别见 [schema](./schema.md)。
 - **workflow 骨架 + 步骤内 agent**；Step 零感知 kind，输出 `{content}` 装整个 JSON；kind = 节点名；pipeline 管解析/组装/持久化，是深模块不是 swap seam。
-- **两个真 seam**：store（生产 SqliteStore／测试可用 InMemoryStore）、step（FakeStep / RealStep）。SQL 事务内校验目标与实际输入版本；等待 LLM 不占数据库事务，提交时重新检查。
-- **模型路由边界**：ModelRuntime 位于 RealStep 内部，不是第三个 Pipeline 注入 seam；已注册 provider 通过模型 ID 切换，新增 provider 需要对应 adapter、registry 注册与 key 契约。完整 HOW 只看 [wiki 016](./wiki/016-model-runtime-provider-config.md)。
+- **两个真 seam**：store（`SqliteStore` 单实现兼用文件与 `:memory:`，`InMemoryStore` 已删除）、step（FakeStep / RealStep）。SQL 事务内校验目标与实际输入版本；等待 LLM 不占数据库事务，提交时重新检查；阻塞 I/O 卸载至工作线程，不冻结事件循环。
+- **模型路由边界**：ModelRuntime 位于 RealStep 内部，不是第三个 Pipeline 注入 seam；已注册 provider 通过模型 ID 切换，新增 provider 需在 `llm.py` 注册默认模型/Base URL 并满足 key 与 URL 安全契约。完整 HOW 只看 [wiki 016](./wiki/016-model-runtime-provider-config.md)。
 - **6 节点 kind**：caption/creative/outline/setting 每作品一份；beat/prose 每作品×每章，生产复用beat/prose逐章推进；章号是正安全整数，每章独立版本。Artifact.content 的 JSON 表示由共享 kind/status schema 校验；humanStatus: pending | approved；appendArtifact版本+1。Setting／Beat／Prose专用finalize同版本原子定稿，通用setStatus均拒绝。Prose saveArtifact追加版本并保留匹配基线状态，不改变其他产物保存策略。
 - **creative 保存语义**（#3c 起，取代「人工保存即通过」）：`PUT /artifacts/creative` = saveCreativeDraft，存全部方向、永远 pending、带 `expectedHeadVersion` 乐观锁；`POST /artifacts/creative/select` = selectCreativeDirection，落**单方向**新版本 + approved。`directionId` 由 server 注入（`${workId}-dir-N`），web 永不生成、编辑不可改。
 - **pipeline（#3c）**：definition 加 `consumes`（只指前序 outputKind，启动校验唯一/禁环）；`PipelineInput = {workId, seed, upstream}`，upstream 读**最新版且必须 approved**；`advance()` 链式推进到下一个关卡（上限 = definition 长度），per-work 互斥锁（finally 释放，冲突 → 409 `advance-in-progress`），当前章返回可穷举 outcome `advanced | awaiting-approval | complete | failed(stepId, code, retryable, attemptId)`；interview 机制零残留。
 - **读模型**：`GET /works/:id` 同快照附带 `workflowState`、`nextStepId`、`allowedActions` 及 `currentChapter/chapters`；生产新增awaiting-prose-review/prose-approved。pending正文动作save-draft/approve/regenerate，approved保留save-draft；完成章数只计approved正文head。outline-approved/setting-approved/beat-approved保留给旧定义。`generating`是Web本地瞬态；按pendingGate.kind分派，Web不重建关卡状态机，历史阅读按章摘要取得动作；`start-chapter` 使用明确章号与前章基线，不依阅读选择决定推进位置。
-- **LLM 调用**：`steps/llm-call.ts`统一generateObject + zod + maxOutputTokens（outline/setting/prose 16000，其余默认8000）+ 可配置超时 + 类型化错误。advance业务失败可为HTTP200 + failed outcome，不能只按HTTP成功判断。原始素材>100K字符截断，结构化上游不静默截断；Prose实际system+prompt超过400000字符在模型前拒绝。Setting/Beat/Prose显式SDK maxRetries=0；Pipeline不自动重试。ModelRuntime唯一HOW见 [Wiki 016](./wiki/016-model-runtime-provider-config.md)。
+- **LLM 调用**：Python `llm.py`（`ModelRuntime.call_llm`）统一 OpenAI-compatible `/chat/completions`（`stream: true` + SSE/JSON 自适应 + Markdown 围栏剥离 + `json_object` + `openapi.json` 编译校验）+ maxOutputTokens（outline/setting/prose 16000，其余默认8000）+ 总墙钟 `asyncio.timeout`（默认120s）+ 类型化错误；全部 6 步 `maxRetries=0`，Pipeline 不自动重试。advance业务失败可为HTTP200 + failed outcome，不能只按HTTP成功判断。原始素材>100K UTF-16 单元截断，结构化上游不静默截断；Beat/Prose 实际 system+prompt 超过400000字符在模型前拒绝。ModelRuntime唯一HOW见 [Wiki 016](./wiki/016-model-runtime-provider-config.md)。
 - **CLI**：`./apps/cli/bin/a4n <cmd>`（stdout纯JSON）或`pnpm -s cli`；仅select/save-outline自动回填版本。Prose支持get、save-prose、approve-prose、regenerate-prose，文件显式绑定chapter/id/version，save另带expectedHumanStatus，重写另带instructions；结果未知最多回读一次，不自动重复写入。smoke延伸至正文生成、作者全文save、同版approve、精确回读prose-approved且无第二章；不是文学质量验收。独立run-step支持任意合法章号的Beat/Prose，后续章必须提供previousChapter，不写作品；start-chapter用文件显式绑定目标章与前章正文id/version。
 - **错误**：HTTP 统一 `{code, retryable, attemptId?, message, issues?}`；Setting 字段错误 issues 只含 path/code/message。合法且匹配命令的拒绝包才证明写前拒绝；传输/5xx/畸形响应（包括畸形 4xx）可能已写入，必须按对应恢复契约冻结请求并回读。
 - **Web 视觉演进**：#3c 的多巴胺点缀和预留亮暗主题是原视觉基线。#35 已交付黑白灰层次和显式主题选择，原设计与冻结审核保留在 [Wiki035](./wiki/035-frontend-design.md)；#47 的阅读比例与响应布局从 [Wiki047](./wiki/047-reading-layout-refinement.md) 读取，不把设计稿或前序验收当作本票实际产品验证。`styles.css` 继续作为全局样式入口，内联颜色使用 `var(--*)`。创意方向与保存、选定、版本保护等行为沿用既有模块。
-- 栈：pnpm workspaces + TS E2E、Vite+React(5173 /api proxy)、Hono(8787)、zod、Vitest、tsx、AI SDK v7 + `@ai-sdk/deepseek` + `@ai-sdk/openai-compatible`。Setting 使用 mdast-util-from-markdown + 自有允许列表 React renderer；测试计数与最终命令证据只记本票 Wiki。
+- 栈：后端 `apps/server-py`（Python 3.13 + uv + FastAPI(8787) + 标准库 `sqlite3` + `httpx` SSE/JSON + pytest/hypothesis）；前端与 CLI 为 pnpm workspaces + TS、Vite+React(5173 /api proxy)、OpenAPI 生成 `RpcRouteTree` + zod、Vitest + fast-check；形式化模型 `formal/model_check.py`。Setting 使用 mdast-util-from-markdown + 自有允许列表 React renderer；测试计数与最终命令证据只记本票 Wiki。
 
 ## 词汇红线（CONTEXT.md 单源）
 
@@ -136,10 +136,11 @@ CLI #25 已交付，无本票阻塞遗留；后续 CLI 结果/运行记录优化
 | #18 冲突检测与作者澄清（设计已交付） | Setting 前非阻断 review note、作者 disposition、stale 和显式上下文 | 设计契约已固定；后续实现另行立票；不阻断 Setting、不增加 canonical Setting 字段 |
 | #17 设定演进（已交付） | append-only 扩展提案、原子审批、影响提示、版本输入引用与 SQLite v4 | PR65 已合并关闭；三轮 Loop、双轴 review、quality/container CI、远端 main 回读和完成评论见 [Wiki017](./wiki/017-setting-evolution.md)；不支持既有事实编辑/撤销/回退 |
 | #67 后端治理（本地实现完成） | #68 SQLite 读放大、#69 流水线恢复/快照、#70 扩展完整性、#71 runner 回收、#72 静态/生命周期 | 全量 test/typecheck/build 与 production/container smoke 通过；仅本地分支，未 push/远端 merge/关闭 |
-| #75 后端逻辑简化（本地候选已验证） | bits 0.3.2 治理后端/CLI；共享 observer、上游校验、HTTP 与 readback；后端 2,187 个调用均有极简注释；保持公开行为和性能操作计数 | 全量 test/typecheck/lint/build 与 production/container smoke 通过，bits 0 violations/0 warnings，Standards/Spec 无剩余发现；`style/bits-backend` 未提交、未 push/merge |
-| #73 模型取消（阻塞） | 断连 signal 贯通并释放生成锁，shutdown 复用取消入口 | 等 #15 和 #69 基线；未实施 |
-| #74 RPC/构建硬化（阻塞） | bounded body 单次读取、写路由限额、declaration Docker 输入与 staging 构建 | 等 #15 和 #73 基线；未实施，当前 RPC 候选问题已交接 #15 |
-| #15 Hono RPC 技术整理（待 Human 确认） | Web 通过 `hc<AppType>` 消除手写 DTO 漂移，REST 语义不变 | 受保护 Eval r0.2 已独立校准 PASS；实现前需 Human 确认，避免把技术整理扩成行为变化 |
+| #75 后端逻辑简化（历史 TS 候选） | bits 0.3.2 治理后端/CLI；其 TS 后端已由 076 移除，机械注释随之消除 | 已被 Wiki 076 取代，见 [Wiki 075](./wiki/075-logic-simplification.md) |
+| 076 Python FastAPI 迁移与形式化治理（本地候选已验证） | Python 后端接管 33 路由与 `run-step`；OpenAPI 单一契约链；`INV-01`..`INV-11` 有界证明与双侧差分属性测试 | 全量 test/typecheck(mypy+tsc)/lint(ruff+eslint)/build 与 production/container smoke 通过；`feat/python-backend-governance` 仅本地，待用户决定落地方式 |
+| #73 模型取消（部分已由 076 覆盖） | 076 已实现 `asyncio.CancelledError` 传播、总墙钟超时释放锁与二次信号 `force_exit`；HTTP 客户端断连自动中止上游请求仍待实施 | 断连 signal 与渐进 UI 留待后续票据 |
+| #74 RPC/构建硬化（部分已由 076 覆盖） | 076 保留 TS 基线各路由 bodyLimit 与出口契约校验中间件；declaration/staging 构建硬化未实施 | 留待后续独立票据 |
+| #15 Hono RPC 技术整理（已被 076 取代） | Web 已由 OpenAPI 生成 `RpcRouteTree` 驱动，移除 `hono` 与服务端 TS 类型依赖 | 不再需要 `hc<AppType>` 路线 |
 | #28/#29 扩展（第三期） | 设定查询工具循环、作品 Wiki 档案演进 | 当前均未实现，保持后置 |
 
 WHAT/AC 和依赖以 [父票 #1](https://github.com/12bitsD/agent4novel/issues/1) 及子票为准；[研究与决定清单](./research/mvp-delivery-options.md) 保存取舍。#33 的 SQLite 恢复 AC 原生依赖 #9；不为纯排期增加其他硬依赖。不迁移或清空旧内存实例；切换且内有重要作品时先保全。配置的实现和验收见Wiki007；坏例已交付见Wiki008，整体验收见Wiki001。SQLite、容器、配置、坏例分别以本票Wiki与远端状态为准。

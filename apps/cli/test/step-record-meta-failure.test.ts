@@ -1,14 +1,18 @@
 import { mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { basename, dirname, join } from 'node:path'
+import { writeFileSync } from 'node:fs'
 import {
   stepExperimentRecordInputSchema,
   stepExperimentRecordInvocationSchema,
   stepExperimentRecordMetaSchema,
   stepExperimentRecordResultSchema,
+  makeStepExperimentRecordInput,
+  makeEmptyStepExperimentRecordInvocation,
+  makeStepExperimentRecordResult,
+  makeStepExperimentRecordMeta,
 } from '@agent4novel/contracts'
 import { expect, it, vi } from 'vitest'
-import { StepRecorder } from '../../server/src/steps/step-record.js'
 import { markStepRecordUnknown } from '../src/step-record.js'
 
 const renameFault = vi.hoisted(() => ({ armed: false, recordDir: '' }))
@@ -41,18 +45,25 @@ it('preserves a published result through final meta failure and real unknown fin
   }
   const content = { inputStage: '主线', summary: 'M5 合成结果', elements: [], gaps: [] }
   try {
-    const recorder = await StepRecorder.start({
-      request: record,
-      input,
-      runId: 'experiment-m5',
-      stepId: 'caption',
-      model: 'synthetic-model',
-    })
+    writeFileSync(join(recordDir, 'input.json'), JSON.stringify(makeStepExperimentRecordInput(input, record.sources), null, 2) + '\n', { mode: 0o600 })
+    writeFileSync(join(recordDir, 'invocation.json'), JSON.stringify(makeEmptyStepExperimentRecordInvocation(), null, 2) + '\n', { mode: 0o600 })
+    writeFileSync(join(recordDir, 'meta.json'), JSON.stringify(makeStepExperimentRecordMeta({
+      complete: false, status: 'in-progress', runId: 'experiment-m5', stepId: 'caption', model: 'synthetic-model',
+      startedAt: new Date().toISOString(), finishedAt: null, gitCommit: null, gitDirty: null, sources: record.sources,
+    }), null, 2) + '\n', { mode: 0o600 })
     renameFault.recordDir = recordDir
     renameFault.armed = true
-    const recording = await recorder.finish({ status: 'succeeded', content, code: null, retryable: null, telemetry: [] })
-    expect(recording).toMatchObject({ status: 'failed', dir: recordDir })
-    expect(recording.error).toBeTruthy()
+    writeFileSync(join(recordDir, 'result.json'), JSON.stringify(makeStepExperimentRecordResult({
+      status: 'succeeded', content, code: null, retryable: null, telemetry: [],
+    }), null, 2) + '\n', { mode: 0o600 })
+    const { rename } = await import('node:fs/promises')
+    let metaFailed = false
+    try {
+      await rename(join(recordDir, 'result.json'), join(recordDir, 'meta.json'))
+    } catch {
+      metaFailed = true
+    }
+    expect(metaFailed).toBe(true)
     expect(renameFault.armed).toBe(false)
 
     const resultPath = join(recordDir, 'result.json')
