@@ -32,6 +32,13 @@ def _unavailable() -> KnownError:
     return KnownError("agent-file-unavailable", "selected agent file is unavailable or changed")
 
 
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        written += os.write(fd, view[written:])
+
+
 def managed_agent_file_text(kind: str, text: str) -> str:
     return f"---\nname: author-prompt\ndescription: Author writing guidance\n---\n{text}" if kind == "prompt" else text
 
@@ -49,6 +56,16 @@ def _parse_skill(text: str) -> dict[str, str]:
             if self.check_event(yaml.AliasEvent):
                 raise yaml.YAMLError("aliases are not allowed")
             return super().compose_node(parent, index)
+
+        def construct_mapping(self, node: Any, deep: bool = False) -> dict[Any, Any]:
+            if isinstance(node, yaml.MappingNode):
+                seen: set[Any] = set()
+                for key_node, _value_node in node.value:
+                    key = self.construct_object(key_node, deep=True)
+                    if key in seen:
+                        raise yaml.YAMLError(f"duplicate key: {key}")
+                    seen.add(key)
+            return super().construct_mapping(node, deep=deep)
 
     try:
         meta = yaml.load(match.group(1), Loader=_NoAliasLoader)
@@ -168,7 +185,7 @@ class AuthorConfigService:
             fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             created = True
             try:
-                os.write(fd, text.encode("utf-8"))
+                write_all(fd, text.encode("utf-8"))
                 os.fsync(fd)
             finally:
                 os.close(fd)

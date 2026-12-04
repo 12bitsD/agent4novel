@@ -86,7 +86,7 @@ else:
     sys.stdout.write(output)
     sys.stdout.flush()
 `)
-  return { observation, workerLog, env: { A4N_STEP_WORKER: `uv run --directory "${serverPyDir}" python "${fixture}"` } }
+  return { observation, workerLog, env: { A4N_STEP_WORKER: JSON.stringify(['uv', 'run', '--directory', serverPyDir, 'python', fixture]) } }
 }
 
 async function startSyntheticCaptionProvider() {

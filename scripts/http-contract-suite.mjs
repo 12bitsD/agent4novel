@@ -93,8 +93,12 @@ export async function runHttpContractSuite(target) {
   const originalDirections = creative.content.directions
   const tampered = { content: { directions: originalDirections.slice(1) }, expectedHeadVersion: creative.version }
   if (tampered.content.directions.length === 0) tampered.content.directions = [{ ...originalDirections[0], directionId: 'forged-id' }]
+  const assertErrorEnvelope = (json) => {
+    check(typeof json.code === 'string' && json.code.length > 0 && typeof json.message === 'string' && typeof json.retryable === 'boolean' && !('detail' in json), `invalid error envelope: ${JSON.stringify(json)}`)
+  }
   const tamperError = await call('PUT', '/api/works/:id/artifacts/creative', `${base}/artifacts/creative`, { body: tampered, status: 422 })
-  check(['invalid-input', 'version-conflict', 'creative-invalid'].includes(tamperError.code) || typeof tamperError.code === 'string')
+  assertErrorEnvelope(tamperError)
+  equal(tamperError.code, 'invalid-content')
 
   creative = await call('PUT', '/api/works/:id/artifacts/creative', `${base}/artifacts/creative`, {
     body: { content: creative.content, expectedHeadVersion: creative.version },
@@ -175,7 +179,10 @@ export async function runHttpContractSuite(target) {
     body: { chapter: 1, expectedArtifactId: prose.id, expectedHeadVersion: prose.version, content: { text: '  \n ' } },
     status: 422,
   })
+  assertErrorEnvelope(emptyApprove)
   equal(emptyApprove.code, 'invalid-content')
+  equal(emptyApprove.command.writeOutcome, 'not-committed')
+  equal(emptyApprove.command.failureStage, 'input')
 
   const savedProse = await call('POST', '/api/works/:id/artifacts/prose/save', `${base}/artifacts/prose/save`, {
     body: { chapter: 1, expectedArtifactId: prose.id, expectedHeadVersion: prose.version, expectedHumanStatus: 'pending', content: { text: '第一章草稿正文。' } },
@@ -203,6 +210,12 @@ export async function runHttpContractSuite(target) {
 
   const historical = await call('GET', '/api/works/:id/artifacts/:kind/:chapter/versions/:version', `${base}/artifacts/prose/1/versions/2?artifactId=${encodeURIComponent(savedProse.artifact.id)}`)
   equal(historical.content.text, '第一章草稿正文。')
+  const badHistory = await call('GET', '/api/works/:id/artifacts/:kind/:chapter/versions/:version', `${base}/artifacts/prose/abc/versions/2?artifactId=x`, { status: 400 })
+  assertErrorEnvelope(badHistory)
+  equal(badHistory.code, 'invalid-input')
+  const badTelemetry = await call('GET', '/api/works/:id/telemetry', `${base}/telemetry?requestId=not-a-uuid`, { status: 400 })
+  assertErrorEnvelope(badTelemetry)
+  equal(badTelemetry.code, 'invalid-input')
 
   const legacyApprove = await call('POST', '/api/works/:id/approve', `${base}/approve`, { body: { kind: 'prose', chapter: 1 }, status: 409 })
   equal(legacyApprove.code, 'prose-approval-required')

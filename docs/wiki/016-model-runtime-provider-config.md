@@ -5,12 +5,12 @@ ticket_state: done
 context_state: mixed
 summary: "ModelRuntime 统一模型、凭据、结构化输出和超时；支持 DeepSeek、LongCat 与 Kimi。"
 topics: ["model-runtime", "provider-config", "generation-parameters", "thinking", "credentials", "base-url-security", "structured-output", "llm-timeouts"]
-code_paths: ["apps/server/src/index.ts", "apps/server/src/steps/llm.ts", "apps/server/src/steps/llm-call.ts", "apps/server/src/config/local-env.ts", "apps/server/src/start.ts", "apps/server/src/step-lab-main.ts", "apps/cli/src/local-step.ts", "packages/contracts/src/model.ts", "packages/contracts/src/step.ts", "packages/contracts/src/author-config.ts", "apps/cli/src/client.ts", ".env.example", "compose.yaml"]
-symbols: ["ModelRuntime", "SupportedModelId", "modelIdSchema", "providerForModel", "ModelConfigError", "createModelRuntime", "modelRuntime", "DEFAULT_KIMI_MODEL_ID", "DEFAULT_KIMI_BASE_URL", "generationSettings", "generationParametersSchema", "callLlm", "run-step", "DEFAULT_CLI_TIMEOUT_MS", "DEFAULT_ADVANCE_TIMEOUT_MS", "A4N_LLM_TIMEOUT_MS", "A4N_CLI_TIMEOUT_MS", "llm-timeout"]
+code_paths: ["apps/server-py/src/agent4novel_server/llm.py", "apps/server-py/src/agent4novel_server/steps.py", "apps/server-py/src/agent4novel_server/runner.py", "apps/cli/src/local-step.ts", "packages/contracts/src/model.ts", "packages/contracts/src/step.ts", "packages/contracts/src/author-config.ts", ".env.example", "compose.yaml"]
+symbols: ["ModelRuntime", "SupportedModelId", "modelIdSchema", "providerForModel", "ModelConfigError", "DEFAULT_KIMI_MODEL_ID", "DEFAULT_KIMI_BASE_URL", "generationParametersSchema", "run-step", "DEFAULT_CLI_TIMEOUT_MS", "DEFAULT_ADVANCE_TIMEOUT_MS", "A4N_LLM_TIMEOUT_MS", "A4N_CLI_TIMEOUT_MS", "llm-timeout"]
 inherits: ["014"]
-changed_by: ["013", "005", "033", "007", "060", "071"]
+changed_by: ["013", "005", "033", "007", "060", "071", "076"]
 read_when: ["configure-model-provider", "configure-generation-parameters", "run-isolated-step", "add-model-provider", "debug-llm-runtime", "change-llm-timeout", "audit-credential-safety"]
-last_context_reviewed: "2026-11-13"
+last_context_reviewed: "2026-12-04"
 ---
 
 # 016 — 模型运行配置：统一多 Provider、凭据与超时
@@ -21,8 +21,8 @@ last_context_reviewed: "2026-11-13"
 - **原始目的**：把散落且 DeepSeek-only 的运行时选择收敛到 ModelRuntime，使 Pipeline 与 RealStep 无需感知 provider。
 - **实际落地**：DeepSeek、LongCat 2.0 与 Kimi 共用 registry；源码server入口安全加载`.env.local`，编译/容器入口只接收运行期环境；共同校验 URL、模型、credential、单次 LLM timeout 和本地 Zod。generationSettings 统一生产与独立节点的生成参数；LongCat 默认 disabled/0.9/0.95，Kimi 使用 `kimi:kimi-k2.8-highspeed` 测试模型，既有接回验证状态见“测试与验证”。
 - **当前价值**：本文是 provider 配置、运行时行为、错误语义与验证状态的当前唯一 HOW。
-- **后续变化**：CLI／telemetry／smoke 仍由 [Wiki 014](./014-agent-cli-telemetry.md) 拥有；[Wiki 013](./013-setting-generation-review.md) 新增 Setting，显式禁用该步骤的 SDK 重试并记录新实测。[Wiki 005](./005-beat-generation-review.md) 增加 Beat 独立预算、零 SDK 重试和共享安全错误分类。[Wiki 033](./033-local-docker-ci.md)持有本机容器启动与卷操作，模型HOW仍由本文维护。[Wiki007](./007-author-agent-config.md)持有作品可编辑配置、文件与操作快照，旧Work.config仅兼容来源；#60 增加 Kimi OpenAI-compatible provider，测试默认模型为 `kimi:kimi-k2.8-highspeed`；本文work ID均为历史进程快照，不代表当前仍存活；[Wiki 071](./071-runner-lifecycle.md) 负责 worker 生命周期，不改变本文 timeout 契约。
-- **代码入口**：[ModelRuntime](../../apps/server/src/steps/llm.ts)、[LLM call](../../apps/server/src/steps/llm-call.ts)、[author config contract](../../packages/contracts/src/author-config.ts)、[generation schema](../../packages/contracts/src/step.ts)、[local env loader](../../apps/server/src/config/local-env.ts)、[独立 worker](../../apps/server/src/step-lab-main.ts)、[CLI timeout](../../apps/cli/src/client.ts)。
+- **后续变化**：CLI／telemetry／smoke 仍由 [Wiki 014](./014-agent-cli-telemetry.md) 拥有；[Wiki 013](./013-setting-generation-review.md) 新增 Setting，显式禁用该步骤的 SDK 重试并记录新实测。[Wiki 005](./005-beat-generation-review.md) 增加 Beat 独立预算、零 SDK 重试和共享安全错误分类。[Wiki 033](./033-local-docker-ci.md)持有本机容器启动与卷操作，模型HOW仍由本文维护。[Wiki007](./007-author-agent-config.md)持有作品可编辑配置、文件与操作快照，旧Work.config仅兼容来源；#60 增加 Kimi OpenAI-compatible provider，测试默认模型为 `kimi:kimi-k2.8-highspeed`；本文work ID均为历史进程快照，不代表当前仍存活；[Wiki 071](./071-runner-lifecycle.md) 负责 worker 生命周期，不改变本文 timeout 契约；[Wiki 076](./076-python-backend-migration.md) 将运行时迁至 Python `llm.py`（`httpx` 连接池、SSE/JSON 自适应、Markdown 围栏剥离、全程 `asyncio.timeout` 总墙钟超时、全部 6 步 `maxRetries=0`），不再使用 AI SDK 默认重试。
+- **代码入口**：[ModelRuntime](../../apps/server-py/src/agent4novel_server/llm.py)、[RealStep/FakeStep](../../apps/server-py/src/agent4novel_server/steps.py)、[独立 worker](../../apps/server-py/src/agent4novel_server/runner.py)、[author config contract](../../packages/contracts/src/author-config.ts)、[generation schema](../../packages/contracts/src/step.ts)、[CLI timeout](../../apps/cli/src/client.ts)。
 
 ## 设计目的
 
@@ -141,7 +141,7 @@ Pipeline 不做 provider 自动重试，也不做跨 provider failover：
 - 已完成且已落库的上游 Step 不重跑。
 - POST /advance 可能 HTTP 200 但 JSON kind=failed；只看 exit code 会漏报失败。
 
-这不等于 SDK 内部请求重试为零。#13 核对已安装 SDK 后发现其默认重试次数为 2；Setting 与 Beat 显式传 maxRetries=0，其他步骤保留 SDK 默认值。一次 generateObject 的总等待仍受本页 LLM timeout 限制；具体证据与 Setting 验证见 Wiki 013。
+这不等于 SDK 内部请求重试为零。#13 核对已安装 SDK 后发现其默认重试次数为 2；Setting 与 Beat 显式传 maxRetries=0，其他步骤保留 SDK 默认值。一次 generateObject 的总等待仍受本页 LLM timeout 限制；具体证据与 Setting 验证见 Wiki 013。（**现行行为（Wiki 076 起）**：Python `ModelRuntime` 对全部六个步骤统一 `maxRetries=0`，不再存在 SDK 默认重试；总墙钟超时含 SSE 流式读取全程。）
 
 ## 代码落点
 

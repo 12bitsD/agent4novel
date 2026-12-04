@@ -80,7 +80,7 @@ def assign_setting_ids(draft: dict[str, Any], baseline: dict[str, Any] | None = 
     return parse_contract("settingContentSchema", content)
 
 
-def assign_beat_ids(draft: dict[str, Any], baseline: dict[str, Any] | None = None) -> dict[str, Any]:
+def assert_beat_ids(draft: dict[str, Any], baseline: dict[str, Any] | None = None) -> None:
     allowed = {item["itemId"] for item in (baseline or {}).get("writingPlan") or []}
     seen: set[str] = set()
     for i, item in enumerate(draft.get("writingPlan") or []):
@@ -89,7 +89,11 @@ def assign_beat_ids(draft: dict[str, Any], baseline: dict[str, Any] | None = Non
             raise ContractValidationError([{"path": ["writingPlan", i, "itemId"], "code": "custom", "message": "invalid field"}])
         if item_id is not None:
             seen.add(item_id)
-    used = set(allowed)
+
+
+def assign_beat_ids(draft: dict[str, Any], baseline: dict[str, Any] | None = None) -> dict[str, Any]:
+    assert_beat_ids(draft, baseline)
+    used = {item["itemId"] for item in (baseline or {}).get("writingPlan") or []}
     plan = []
     for item in draft["writingPlan"]:
         item_id = item.get("itemId")
@@ -368,7 +372,7 @@ def real_steps(runtime: ModelRuntime) -> dict[str, StepFn]:
             sections.append(f"本次修改意见：\n{regen['instructions']}")
         sections.append(f"请生成第 {chapter} 章的完整章纲，供作者审阅；只规划当前章，不生成其他章节。")
         system = runtime.system_for("beat", config)
-        context = {
+        context: dict[str, Any] = {
             "prompt": "\n\n".join(sections),
             "outlineText": outline_text,
             "settingText": setting_text,
@@ -410,7 +414,7 @@ def real_steps(runtime: ModelRuntime) -> dict[str, StepFn]:
             sections.append(f"本次修改意见：\n{regen['instructions']}")
         sections.append(f"请返回第 {chapter} 章完整正文，供作者独立把关。保持章纲方向及章末落点，不提前续写第 {chapter + 1} 章。")
         system = runtime.system_for("prose", config)
-        context = {
+        context: dict[str, Any] = {
             "prompt": "\n\n".join(sections),
             "beatText": beat_text,
             "settingText": setting_text,

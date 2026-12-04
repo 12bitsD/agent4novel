@@ -1,12 +1,13 @@
 from __future__ import annotations
 
+import asyncio
 import time
 import uuid
 from typing import Any, Awaitable, Callable
 
 from .contracts import PER_CHAPTER_KINDS, check_contract, clone, json_equal, parse_contract, utf16_length
 from .errors import ContractValidationError, KnownError, StoreContractError
-from .steps import StepFn, assign_beat_ids, assign_setting_ids
+from .steps import StepFn, assert_beat_ids, assign_beat_ids, assign_setting_ids
 from .store import SqliteStore
 from .telemetry import current_request, record_command, safe_log
 
@@ -120,11 +121,11 @@ class CommandError(Exception):
 
 
 def _failure_code(cause: BaseException, stage: str) -> str:
-    if stage == "response":
+    if stage == "response" or isinstance(cause, StoreContractError):
         return "internal-error"
     if isinstance(cause, KnownError):
         return cause.code
-    if isinstance(cause, (ContractValidationError, StoreContractError)):
+    if isinstance(cause, ContractValidationError):
         return "llm-invalid-output" if stage in ("output", "model") else "invalid-content"
     return "internal-error"
 
@@ -224,7 +225,7 @@ class Pipeline:
         return self.get_state_from_work(self._require_work(work_id))
 
     def get_state_from_work(self, work: dict[str, Any]) -> dict[str, Any]:
-        latest = {(a["kind"], a.get("chapter")): a for a in work["artifacts"]}
+        latest: dict[tuple[str, Any], dict[str, Any]] = {(a["kind"], a.get("chapter")): a for a in work["artifacts"]}
         for entry in self._definition_for(current_chapter_of(work)):
             chapter = entry.get("chapter")
             out = latest.get((entry["outputKind"], chapter))
@@ -234,15 +235,13 @@ class Pipeline:
                         prev = latest.get((kind, chapter - 1))
                         if prev is None or prev["humanStatus"] != "approved" or not _guard_ok(kind, prev["content"]):
                             return {"workId": work["id"], "stage": "blocked", "nextStepId": entry["stepId"], "pendingGate": {"kind": kind, "chapter": chapter - 1}}
-                blocked = False
                 for dep in entry.get("consumes") or []:
                     dep_chapter = self._dependency_chapter(entry, dep)
                     upstream = latest.get((dep, dep_chapter))
                     if upstream is None or upstream["humanStatus"] != "approved" or not _guard_ok(dep, upstream["content"]):
                         gate = {"kind": dep, **({"chapter": dep_chapter} if dep_chapter is not None else {})}
                         return {"workId": work["id"], "stage": "blocked", "nextStepId": entry["stepId"], "pendingGate": gate}
-                if not blocked:
-                    return {"workId": work["id"], "stage": "ready", "nextStepId": entry["stepId"]}
+                return {"workId": work["id"], "stage": "ready", "nextStepId": entry["stepId"]}
             if out["humanStatus"] == "pending":
                 gate = {"kind": out["kind"], **({"chapter": out["chapter"]} if out.get("chapter") is not None else {})}
                 return {"workId": work["id"], "stage": "awaiting-approval", "nextStepId": None, "pendingGate": gate}
@@ -316,6 +315,8 @@ class Pipeline:
             parse_contract("beatCommandObservationSchema" if kind == "beat" else "proseCommandObservationSchema", command)
             record_command(target["workId"], command, "ok")
             return {"artifact": artifact, "command": command}
+        except asyncio.CancelledError:
+            raise
         except BaseException as cause:
             if isinstance(cause, KnownError) and cause.code == "input-budget-exceeded":
                 execution["stage"] = "input"
@@ -339,7 +340,7 @@ class Pipeline:
         required_input: dict[str, Any] | None = None,
         observed_work: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        work = observed_work or self._require_work(work_id)
+        work = observed_work if observed_work is not None else await asyncio.to_thread(self._require_work, work_id)
         prepared = self._inputs_for(work, entry)
         if required_input is not None:
             matched = any(
@@ -387,7 +388,8 @@ class Pipeline:
             raise KnownError("llm-invalid-output", f"invalid {entry['outputKind']} output", retryable=True)
         if execution is not None:
             execution["stage"] = "commit"
-        artifact = self.store.append_artifact(
+        artifact = await asyncio.to_thread(
+            self.store.append_artifact,
             work_id,
             entry["outputKind"],
             output["content"],
@@ -424,8 +426,12 @@ class Pipeline:
         observed_work: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         commands: dict[str, Any] = {}
+
+        def _resolve_configs() -> dict[str, dict[str, Any]]:
+            return self._operation_configs(self._require_work(work_id))
+
         try:
-            resolved = configs if configs is not None else self._operation_configs(self._require_work(work_id))
+            resolved = configs if configs is not None else await asyncio.to_thread(_resolve_configs)
             config = clone(resolved.get(entry["stepId"]))
             if config is None:
                 raise KnownError("config-invalid", "step configuration is unavailable")
@@ -445,6 +451,8 @@ class Pipeline:
                 commands["proseCommand"] = observed["command"]
             else:
                 await self._run_entry(work_id, entry, config, required_input=required_input, observed_work=observed_work)
+        except asyncio.CancelledError:
+            raise
         except BaseException as err:
             if isinstance(err, CommandError):
                 cause = err.cause
@@ -461,7 +469,7 @@ class Pipeline:
                 "code": code,
                 "retryable": retryable,
                 **({"attemptId": attempt_id} if attempt_id else {}),
-                "state": self.get_state(work_id),
+                "state": await asyncio.to_thread(self.get_state, work_id),
             }
             if isinstance(cause, KnownError) and cause.input_budget:
                 failure["inputBudget"] = cause.input_budget
@@ -469,7 +477,7 @@ class Pipeline:
                 failure["beatCommand" if entry["outputKind"] == "beat" else "proseCommand"] = err.command
             return failure
         self.clear_failure(work_id)
-        return {"kind": "advanced", "stepId": entry["stepId"], "state": self.get_state(work_id), **commands}
+        return {"kind": "advanced", "stepId": entry["stepId"], "state": await asyncio.to_thread(self.get_state, work_id), **commands}
 
     def _acquire(self, work_id: str) -> None:
         if work_id in self._advancing:
@@ -482,7 +490,7 @@ class Pipeline:
             last_step_id: str | None = None
             snapshot: dict[str, dict[str, Any]] | None = None
             for _ in range(len(self.definition) + 1):
-                work = self._require_work(work_id)
+                work = await asyncio.to_thread(self._require_work, work_id)
                 state = self.get_state_from_work(work)
                 if state["stage"] == "complete":
                     return {"kind": "complete", "state": state}
@@ -492,7 +500,7 @@ class Pipeline:
                     return {"kind": "awaiting-approval", "state": state}
                 entry = next(d for d in self._definition_for(current_chapter_of(work)) if d["stepId"] == state["nextStepId"])
                 if snapshot is None:
-                    snapshot = self._operation_configs(work)
+                    snapshot = await asyncio.to_thread(self._operation_configs, work)
                 outcome = await self._execute_entry(work_id, entry, configs=snapshot, observed_work=work)
                 if outcome["kind"] == "failed" or entry.get("gateAfter"):
                     return outcome
@@ -505,7 +513,7 @@ class Pipeline:
         parsed = parse_contract("startChapterRequestSchema", request, content_error=False)
         self._acquire(work_id)
         try:
-            work = self._require_work(work_id)
+            work = await asyncio.to_thread(self._require_work, work_id)
             if not self.repeat_chapters:
                 raise KnownError("chapter-not-ready", "continuation is not configured")
             state = self.get_state_from_work(work)
@@ -664,13 +672,40 @@ class Pipeline:
         preconditions = self._upstream_preconditions(work, [("caption", None), ("creative", None), ("outline", None), ("setting", None)], "beat-gate-not-ready")
         return work, target, preconditions
 
-    async def approve_beat(self, work_id: str, chapter: int, expected_id: str, expected_version: int, draft: dict[str, Any]) -> dict[str, Any]:
-        request = parse_contract("beatApproveRequestSchema", {"chapter": chapter, "expectedArtifactId": expected_id, "expectedHeadVersion": expected_version, "content": draft})
+    async def observe_invalid_command(
+        self,
+        kind: str,
+        operation: str,
+        work_id: str,
+        chapter: int,
+        expected_head: dict[str, Any],
+        issues: list[dict[str, Any]],
+        regeneration: dict[str, Any] | None = None,
+    ) -> None:
+        async def reject(execution: dict[str, str]) -> dict[str, Any]:
+            execution["stage"] = "input"
+            raise ContractValidationError(issues)
 
-        async def commit(_execution: dict[str, str]) -> dict[str, Any]:
-            _work, baseline, preconditions = self._prepare_beat_review(work_id, request["chapter"], request["expectedArtifactId"], request["expectedHeadVersion"])
+        await self._observe(
+            kind,
+            {"workId": work_id, "chapter": chapter, **({"regeneration": regeneration} if regeneration else {})},
+            operation,
+            expected_head,
+            reject,
+        )
+
+    async def approve_beat(self, work_id: str, chapter: int, expected_id: str, expected_version: int, draft: dict[str, Any]) -> dict[str, Any]:
+        async def commit(execution: dict[str, str]) -> dict[str, Any]:
+            execution["stage"] = "input"
+            request = parse_contract("beatApproveRequestSchema", {"chapter": chapter, "expectedArtifactId": expected_id, "expectedHeadVersion": expected_version, "content": draft})
+            execution["stage"] = "precondition"
+            _work, baseline, preconditions = await asyncio.to_thread(
+                self._prepare_beat_review, work_id, request["chapter"], request["expectedArtifactId"], request["expectedHeadVersion"]
+            )
+            execution["stage"] = "commit"
             content = assign_beat_ids(request["content"], baseline["content"])
-            artifact = self.store.finalize_artifact(
+            artifact = await asyncio.to_thread(
+                self.store.finalize_artifact,
                 work_id=work_id, kind="beat", chapter=request["chapter"], expected_artifact_id=baseline["id"],
                 expected_head_version=baseline["version"], content=content, preconditions=preconditions,
             )
@@ -709,32 +744,36 @@ class Pipeline:
         return work, target, preconditions
 
     async def save_prose(self, work_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        parsed = parse_contract("proseSaveRequestSchema", request)
-
         async def commit(execution: dict[str, str]) -> dict[str, Any]:
-            _work, baseline, preconditions = self._prepare_prose_review(work_id, parsed["chapter"], parsed["expectedArtifactId"], parsed["expectedHeadVersion"], parsed["expectedHumanStatus"])
             execution["stage"] = "input"
+            parsed = parse_contract("proseSaveRequestSchema", request)
+            execution["stage"] = "precondition"
+            _work, baseline, preconditions = await asyncio.to_thread(
+                self._prepare_prose_review, work_id, parsed["chapter"], parsed["expectedArtifactId"], parsed["expectedHeadVersion"], parsed["expectedHumanStatus"]
+            )
             execution["stage"] = "commit"
-            return self.store.save_artifact(
+            return await asyncio.to_thread(
+                self.store.save_artifact,
                 work_id=work_id, kind="prose", chapter=parsed["chapter"], expected_artifact_id=baseline["id"],
                 expected_head_version=baseline["version"], expected_human_status=parsed["expectedHumanStatus"],
                 content=parsed["content"], preconditions=preconditions,
             )
 
         return await self._observe(
-            "prose", {"workId": work_id, "chapter": parsed["chapter"]}, "save-prose",
-            {"artifactId": parsed["expectedArtifactId"], "version": parsed["expectedHeadVersion"], "humanStatus": parsed["expectedHumanStatus"]},
+            "prose", {"workId": work_id, "chapter": request["chapter"]}, "save-prose",
+            {"artifactId": request["expectedArtifactId"], "version": request["expectedHeadVersion"], "humanStatus": request["expectedHumanStatus"]},
             commit,
         )
 
     async def approve_prose(self, work_id: str, chapter: int, expected_id: str, expected_version: int, content: dict[str, Any]) -> dict[str, Any]:
-        parsed = parse_contract("proseApproveRequestSchema", {"chapter": chapter, "expectedArtifactId": expected_id, "expectedHeadVersion": expected_version, "content": content})
-
         async def commit(execution: dict[str, str]) -> dict[str, Any]:
-            _work, baseline, preconditions = self._prepare_prose_review(work_id, chapter, expected_id, expected_version)
             execution["stage"] = "input"
+            parsed = parse_contract("proseApproveRequestSchema", {"chapter": chapter, "expectedArtifactId": expected_id, "expectedHeadVersion": expected_version, "content": content})
+            execution["stage"] = "precondition"
+            _work, baseline, preconditions = await asyncio.to_thread(self._prepare_prose_review, work_id, chapter, expected_id, expected_version)
             execution["stage"] = "commit"
-            artifact = self.store.finalize_artifact(
+            artifact = await asyncio.to_thread(
+                self.store.finalize_artifact,
                 work_id=work_id, kind="prose", chapter=chapter, expected_artifact_id=baseline["id"],
                 expected_head_version=baseline["version"], content=parsed["content"], preconditions=preconditions,
             )
@@ -747,100 +786,96 @@ class Pipeline:
         )
 
     async def regenerate_beat(self, work_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        parsed = parse_contract("beatRegenerateRequestSchema", request)
-        if parsed.get("regeneration") and (
-            parsed["expectedArtifactId"] != parsed["regeneration"]["expectedBeat"]["artifactId"]
-            or parsed["expectedHeadVersion"] != parsed["regeneration"]["expectedBeat"]["version"]
-        ):
-            raise ContractValidationError([{"path": ["regeneration"], "code": "custom", "message": "invalid field"}])
-        self._acquire(work_id)
         comparison: dict[str, Any] | None = None
+        chapter = request["chapter"]
+        regeneration = request.get("regeneration")
 
         async def execute(execution: dict[str, str]) -> dict[str, Any]:
             nonlocal comparison
-            work = self._require_work(work_id)
-            chapter = parsed["chapter"]
-            entry = next((d for d in self._definition_for(chapter) if d["outputKind"] == "beat" and d.get("chapter") == chapter), None)
-            if entry is None:
-                raise KnownError("beat-gate-not-ready", "beat step not configured")
-            if parsed.get("regeneration"):
-                regen = parsed["regeneration"]
-                beat = _head_of(work, "beat", chapter)
-                prose = _head_of(work, "prose", chapter)
-                if (
-                    beat is None or prose is None
-                    or beat["id"] != regen["expectedBeat"]["artifactId"] or beat["version"] != regen["expectedBeat"]["version"]
-                    or prose["id"] != regen["expectedProse"]["artifactId"] or prose["version"] != regen["expectedProse"]["version"]
-                ):
-                    raise KnownError("version-conflict", "chapter regeneration head changed")
-                if beat["humanStatus"] != "approved" or prose["humanStatus"] != "approved":
-                    raise KnownError("beat-gate-not-ready", "chapter regeneration requires approved beat and prose")
-                baseline = beat
-                review_preconditions: list[dict[str, Any]] = [
-                    {"kind": "beat", "chapter": chapter, "head": {"artifactId": beat["id"], "version": beat["version"], "humanStatus": "approved"}},
-                    {"kind": "prose", "chapter": chapter, "head": {"artifactId": prose["id"], "version": prose["version"], "humanStatus": "approved"}},
-                ]
-                config = self._operation_configs(work)[entry["stepId"]]
-            else:
-                _w, baseline, gate_preconditions = self._prepare_beat_review(work_id, chapter, parsed["expectedArtifactId"], parsed["expectedHeadVersion"])
-                workflow = chapter_workflow(work, chapter, "start-next-chapter" if self.repeat_chapters else None)
-                if workflow is None or workflow["workflowState"] != "awaiting-beat-review":
-                    raise KnownError("beat-gate-not-ready", "beat gate not ready")
-                review_preconditions = [
-                    *gate_preconditions,
-                    {"kind": "beat", "chapter": chapter, "head": {"artifactId": baseline["id"], "version": baseline["version"], "humanStatus": "pending"}},
-                ]
-                config = self._operation_configs(work)[entry["stepId"]]
+            self._acquire(work_id)
+            try:
+                execution["stage"] = "input"
+                parsed = parse_contract("beatRegenerateRequestSchema", request)
+                execution["stage"] = "precondition"
+                work = await asyncio.to_thread(self._require_work, work_id)
+                entry = next((d for d in self._definition_for(chapter) if d["outputKind"] == "beat" and d.get("chapter") == chapter), None)
+                if entry is None:
+                    raise KnownError("beat-gate-not-ready", "beat step not configured")
+                if parsed.get("regeneration"):
+                    regen = parsed["regeneration"]
+                    beat = _head_of(work, "beat", chapter)
+                    prose = _head_of(work, "prose", chapter)
+                    if (
+                        beat is None or prose is None
+                        or beat["id"] != regen["expectedBeat"]["artifactId"] or beat["version"] != regen["expectedBeat"]["version"]
+                        or prose["id"] != regen["expectedProse"]["artifactId"] or prose["version"] != regen["expectedProse"]["version"]
+                    ):
+                        raise KnownError("version-conflict", "chapter regeneration head changed")
+                    if beat["humanStatus"] != "approved" or prose["humanStatus"] != "approved":
+                        raise KnownError("beat-gate-not-ready", "chapter regeneration requires approved beat and prose")
+                    baseline = beat
+                    review_preconditions: list[dict[str, Any]] = [
+                        {"kind": "beat", "chapter": chapter, "head": {"artifactId": beat["id"], "version": beat["version"], "humanStatus": "approved"}},
+                        {"kind": "prose", "chapter": chapter, "head": {"artifactId": prose["id"], "version": prose["version"], "humanStatus": "approved"}},
+                    ]
+                    config = (await asyncio.to_thread(self._operation_configs, work))[entry["stepId"]]
+                else:
+                    _w, baseline, gate_preconditions = await asyncio.to_thread(
+                        self._prepare_beat_review, work_id, chapter, parsed["expectedArtifactId"], parsed["expectedHeadVersion"]
+                    )
+                    workflow = chapter_workflow(work, chapter, "start-next-chapter" if self.repeat_chapters else None)
+                    if workflow is None or workflow["workflowState"] != "awaiting-beat-review":
+                        raise KnownError("beat-gate-not-ready", "beat gate not ready")
+                    review_preconditions = [
+                        *gate_preconditions,
+                        {"kind": "beat", "chapter": chapter, "head": {"artifactId": baseline["id"], "version": baseline["version"], "humanStatus": "pending"}},
+                    ]
+                    config = (await asyncio.to_thread(self._operation_configs, work))[entry["stepId"]]
 
-            execution["stage"] = "input"
-            assign_beat_ids({**parsed["content"], "writingPlan": [{**c, "itemId": c.get("itemId")} for c in parsed["content"]["writingPlan"]]}, baseline["content"]) if not parsed.get("regeneration") else None
-            if parsed.get("regeneration"):
-                allowed = {c["itemId"] for c in baseline["content"]["writingPlan"]}
-                for i, card in enumerate(parsed["content"]["writingPlan"]):
-                    if card.get("itemId") is not None and card["itemId"] not in allowed:
-                        raise ContractValidationError([{"path": ["content", "writingPlan", i, "itemId"], "code": "custom", "message": "invalid field"}])
-            input_data = self._inputs_for(work, entry)
-            execution["stage"] = "model"
-            stripped = {
-                **parsed["content"],
-                "writingPlan": [{"title": c["title"], "content": c["content"]} for c in parsed["content"]["writingPlan"]],
-            }
-            output = await self.steps[entry["stepId"]](
-                {
-                    "workId": work_id, "seed": work["seed"], "upstream": input_data["upstream"], "chapter": chapter,
-                    "regeneration": {"content": stripped, "instructions": parsed["instructions"]},
-                },
-                config,
-            )
-            execution["stage"] = "output"
-            generated = parse_contract("beatContentSchema", output["content"])
-            candidate = assign_beat_ids(
-                {**generated, "writingPlan": [{"title": c["title"], "content": c["content"]} for c in generated["writingPlan"]]},
-                baseline["content"],
-            )
-            execution["stage"] = "commit"
-            artifact = self.store.append_artifact(
-                work_id, "beat", candidate, chapter=chapter, inputs=input_data["inputs"],
-                preconditions=[*input_data["preconditions"], *review_preconditions],
-            )
-            comparison = {"original": baseline, "candidate": artifact}
-            return artifact
+                execution["stage"] = "input"
+                assert_beat_ids(parsed["content"], baseline["content"])
+                input_data = self._inputs_for(work, entry)
+                execution["stage"] = "model"
+                stripped = {
+                    **parsed["content"],
+                    "writingPlan": [{"title": c["title"], "content": c["content"]} for c in parsed["content"]["writingPlan"]],
+                }
+                output = await self.steps[entry["stepId"]](
+                    {
+                        "workId": work_id, "seed": work["seed"], "upstream": input_data["upstream"], "chapter": chapter,
+                        "regeneration": {"content": stripped, "instructions": parsed["instructions"]},
+                    },
+                    config,
+                )
+                execution["stage"] = "output"
+                generated = parse_contract("beatContentSchema", output["content"])
+                candidate = assign_beat_ids(
+                    {**generated, "writingPlan": [{"title": c["title"], "content": c["content"]} for c in generated["writingPlan"]]},
+                    baseline["content"],
+                )
+                execution["stage"] = "commit"
+                artifact = await asyncio.to_thread(
+                    self.store.append_artifact,
+                    work_id, "beat", candidate, chapter=chapter, inputs=input_data["inputs"],
+                    preconditions=[*input_data["preconditions"], *review_preconditions],
+                )
+                comparison = {"original": baseline, "candidate": artifact}
+                return artifact
+            finally:
+                self._advancing.discard(work_id)
 
-        try:
-            observed = await self._run_beat_command(
-                work_id, parsed["chapter"], "regenerate-beat",
-                {"artifactId": parsed["expectedArtifactId"], "version": parsed["expectedHeadVersion"]},
-                parsed.get("regeneration"), execute,
-            )
-            return {**observed, "comparison": comparison}
-        finally:
-            self._advancing.discard(work_id)
+        observed = await self._run_beat_command(
+            work_id, chapter, "regenerate-beat",
+            {"artifactId": request["expectedArtifactId"], "version": request["expectedHeadVersion"]},
+            regeneration, execute,
+        )
+        return {**observed, "comparison": comparison}
 
     async def select_beat_variant(self, work_id: str, request: dict[str, Any]) -> dict[str, Any]:
         parsed = parse_contract("beatVariantSelectionRequestSchema", request)
         self._acquire(work_id)
         try:
-            work = self._require_work(work_id)
+            work = await asyncio.to_thread(self._require_work, work_id)
             state = self.get_state_from_work(work)
             gate = state.get("pendingGate") or {}
             if state["stage"] != "awaiting-approval" or gate.get("kind") != "beat" or gate.get("chapter") != parsed["chapter"]:
@@ -850,7 +885,9 @@ class Pipeline:
                 raise KnownError("version-conflict", "beat head changed")
             if current["humanStatus"] != "pending":
                 raise KnownError("artifact-already-approved", "beat already approved")
-            original = self.store.get_artifact_version(work_id, "beat", parsed["chapter"], parsed["originalArtifactId"], parsed["originalVersion"])
+            original = await asyncio.to_thread(
+                self.store.get_artifact_version, work_id, "beat", parsed["chapter"], parsed["originalArtifactId"], parsed["originalVersion"]
+            )
             if original is None or not json_equal(original["content"], parsed["originalContent"]):
                 raise KnownError("version-conflict", "original beat version is not the requested history")
             if original["version"] != current["version"] - 1 or original["id"] == current["id"] or original["humanStatus"] != "pending":
@@ -858,7 +895,8 @@ class Pipeline:
             if parsed["choice"] == "new":
                 artifact, write_outcome = current, "not-committed"
             else:
-                artifact = self.store.append_artifact(
+                artifact = await asyncio.to_thread(
+                    self.store.append_artifact,
                     work_id, "beat", original["content"], chapter=parsed["chapter"], inputs=original.get("inputs"),
                     preconditions=[{"kind": "beat", "chapter": parsed["chapter"], "head": {"artifactId": current["id"], "version": current["version"], "humanStatus": "pending"}}],
                 )
@@ -885,7 +923,7 @@ class Pipeline:
         parsed = parse_contract("creativeRegenerateRequestSchema", request)
         self._acquire(work_id)
         try:
-            work = self._require_work(work_id)
+            work = await asyncio.to_thread(self._require_work, work_id)
             baseline = _head_of(work, "creative")
             has_target = parsed.get("expectedArtifactId") is not None and parsed.get("expectedHeadVersion") is not None
             if baseline is None and has_target:
@@ -896,7 +934,7 @@ class Pipeline:
                 raise KnownError("artifact-already-approved", "creative is already approved")
             entry = next(d for d in self._definition_for(current_chapter_of(work)) if d["outputKind"] == "creative")
             input_data = self._inputs_for(work, entry)
-            config = self._operation_configs(work)[entry["stepId"]]
+            config = (await asyncio.to_thread(self._operation_configs, work))[entry["stepId"]]
             output = await self.steps[entry["stepId"]](
                 {
                     "workId": work_id, "seed": work["seed"], "upstream": input_data["upstream"],
@@ -905,7 +943,8 @@ class Pipeline:
                 config,
             )
             candidate = parse_contract("creativeContentSchema", output["content"])
-            return self.store.append_artifact(
+            return await asyncio.to_thread(
+                self.store.append_artifact,
                 work_id, "creative", candidate, human_status="pending", inputs=input_data["inputs"],
                 preconditions=[
                     *input_data["preconditions"],
@@ -916,18 +955,16 @@ class Pipeline:
             self._advancing.discard(work_id)
 
     async def regenerate_prose(self, work_id: str, request: dict[str, Any]) -> dict[str, Any]:
-        parsed = parse_contract("proseRegenerateRequestSchema", request)
-        if parsed.get("regeneration") and (
-            parsed["expectedArtifactId"] != parsed["regeneration"]["expectedProse"]["artifactId"]
-            or parsed["expectedHeadVersion"] != parsed["regeneration"]["expectedProse"]["version"]
-        ):
-            raise ContractValidationError([{"path": ["regeneration"], "code": "custom", "message": "invalid field"}])
-        self._acquire(work_id)
-        try:
-            chapter = parsed["chapter"]
+        chapter = request["chapter"]
+        regeneration = request.get("regeneration")
 
-            async def execute(execution: dict[str, str]) -> dict[str, Any]:
-                work = self._require_work(work_id)
+        async def execute(execution: dict[str, str]) -> dict[str, Any]:
+            self._acquire(work_id)
+            try:
+                execution["stage"] = "input"
+                parsed = parse_contract("proseRegenerateRequestSchema", request)
+                execution["stage"] = "precondition"
+                work = await asyncio.to_thread(self._require_work, work_id)
                 entry = next((d for d in self._definition_for(chapter) if d["outputKind"] == "prose" and d.get("chapter") == chapter), None)
                 if entry is None:
                     raise KnownError("prose-gate-not-ready", "prose step not configured")
@@ -946,21 +983,22 @@ class Pipeline:
                     prior_beat_input = next((ref for ref in prose.get("inputs") or [] if ref["kind"] == "beat" and ref.get("chapter") == chapter), None)
                     if prior_beat_input is None or _follows_beat(beat, prior_beat_input):
                         raise KnownError("prose-gate-not-ready", "chapter beat has not been replanned or its source is unavailable")
-                    baseline = prose
                     review_preconditions = [{"kind": "prose", "chapter": chapter, "head": {"artifactId": prose["id"], "version": prose["version"], "humanStatus": "approved"}}]
                 else:
-                    _w, baseline, gate_preconditions = self._prepare_prose_review(work_id, chapter, parsed["expectedArtifactId"], parsed["expectedHeadVersion"])
+                    _w, _baseline, gate_preconditions = await asyncio.to_thread(
+                        self._prepare_prose_review, work_id, chapter, parsed["expectedArtifactId"], parsed["expectedHeadVersion"]
+                    )
                     workflow = chapter_workflow(work, chapter, "start-next-chapter" if self.repeat_chapters else None)
                     if workflow is None or workflow["workflowState"] != "awaiting-prose-review":
                         raise KnownError("prose-gate-not-ready", "prose gate not ready")
                     review_preconditions = [
                         *gate_preconditions,
-                        {"kind": "prose", "chapter": chapter, "head": {"artifactId": baseline["id"], "version": baseline["version"], "humanStatus": "pending"}},
+                        {"kind": "prose", "chapter": chapter, "head": {"artifactId": parsed["expectedArtifactId"], "version": parsed["expectedHeadVersion"], "humanStatus": "pending"}},
                     ]
                 execution["stage"] = "input"
                 input_data = self._inputs_for(work, entry)
                 execution["stage"] = "model"
-                config = self._operation_configs(work)[entry["stepId"]]
+                config = (await asyncio.to_thread(self._operation_configs, work))[entry["stepId"]]
                 output = await self.steps[entry["stepId"]](
                     {
                         "workId": work_id, "seed": work["seed"], "upstream": input_data["upstream"], "chapter": chapter,
@@ -971,20 +1009,21 @@ class Pipeline:
                 execution["stage"] = "output"
                 candidate = parse_contract("proseContentSchema", output["content"])
                 execution["stage"] = "commit"
-                return self.store.append_artifact(
+                return await asyncio.to_thread(
+                    self.store.append_artifact,
                     work_id, "prose", candidate, chapter=chapter, inputs=input_data["inputs"],
                     preconditions=[*input_data["preconditions"], *review_preconditions],
                 )
+            finally:
+                self._advancing.discard(work_id)
 
-            return await self._observe(
-                "prose",
-                {"workId": work_id, "chapter": chapter, **({"regeneration": parsed["regeneration"]} if parsed.get("regeneration") else {})},
-                "regenerate-prose",
-                {"artifactId": parsed["expectedArtifactId"], "version": parsed["expectedHeadVersion"]},
-                execute,
-            )
-        finally:
-            self._advancing.discard(work_id)
+        return await self._observe(
+            "prose",
+            {"workId": work_id, "chapter": chapter, **({"regeneration": regeneration} if regeneration else {})},
+            "regenerate-prose",
+            {"artifactId": request["expectedArtifactId"], "version": request["expectedHeadVersion"]},
+            execute,
+        )
 
     def approve(self, work_id: str, kind: str, chapter: int | None = None) -> None:
         if kind in ("prose", "beat", "setting"):

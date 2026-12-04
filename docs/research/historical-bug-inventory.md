@@ -40,8 +40,12 @@
 | `9a75922` (#67) | 治理终审：静态双交换竞态与守卫 | `static-web-race.test.ts`、`static-web.test.ts`、`setting-extension.test.ts` | P + E | 目录/文件双交换下 realpath + inode 复核不一致 ⇒ 拒绝；竞态注入为 E，路径/身份判定纯函数为 P |
 | `1d99cc0` / `c436725` (#75) | 简化后错误优先级回归（章节操作与三种 review） | `app.test.ts`、`beat-pipeline.test.ts` 等 | P | 任意同时违反多条前置的请求：错误码与 HTTP 状态必须等于规范优先级表的确定结果 |
 
-## 属性测试落地索引（Task 4 / Task 5+ 实现）
+## 属性测试落地索引（Task 10 评审后现行文件）
 
-1. **纯函数与 Schema 属性**（`packages/contracts/test/property/` + Python `hypothesis`）：标题回退、UTF-16 seed 截断、ID 注入唯一性、校验问题 128 截断、缓存指纹判定、路径规范化与 containment、错误脱敏。
-2. **状态机与并发属性**（`apps/server/test/property/` + Python `hypothesis` RuleBasedStateMachine）：产物版本单调与专用 finalize、Prose `expectedHumanStatus` 防覆盖、起章前章基线 CAS、Beat A/B-copy 选择前置、Setting extension 原子审批与重放对账、错误优先级表。
-3. **存储初始化与迁移属性**：并发建库、v1–v5 迁移幂等、未知结构拒绝。
+> 说明：Task 4 曾将 TS 差分套件放在 `apps/server/test/property/`，Task 9 删除 TS 后端时一并移除；双轴 review 发现后已在 Task 10 迁移并扩展到以下现行位置（表中原 `apps/server/test/**` 确定性回归已对应迁移至 `apps/server-py/tests/**`）。
+
+1. **TS `fast-check` 纯契约属性**（`packages/contracts/test/property/contract-properties.property.test.ts`、`apps/cli/test/command-safety.property.test.ts`）：`managedAgentFileText` 包装、Zod `.trim()` 先行语义、未完成 `beatEditDraftSchema` vs 完整 `beatContentSchema`、未知字段拒绝、OpenAPI 33 操作唯一性、CLI `--help` 零副作用与严格参数。
+2. **TS `fast-check` ↔ Python 参考模型跨语言差分**（`packages/contracts/test/property/model-differential.property.test.ts`，借助 `scripts/python-test-server.mjs` 启动真实 uvicorn 进程）：从 4 个 frontier 出发随机生成 12 类命令序列（`finalize`、`save_prose`、`select_creative`、`save_creative_draft`、`generic_set_status`、`propose/approve/cancel_extension`、`regenerate_pending_beat`、`regenerate_chapter_beat`、`select_beat_variant`、`start_next_chapter`），逐步比对错误码与 head `(version, humanStatus)`。
+3. **Python `hypothesis` 纯函数/安全/并发/全 schema 属性**（`apps/server-py/tests/test_historical_properties.py`、`test_fast_validators.py`）：UTF-16 `truncate_seed` 前缀/预算/幂等、128 issues 截断计数与消息剥离、Beat/Setting/Outline ID 注入唯一性与伪造/重复拒绝、Skill YAML 重复键与 alias 拒绝、静态路径 containment 与指纹缓存头、遥测与日志密钥/prompt 脱敏、2–8 线程并发建库精确 v5 schema、131 个 schema 的 `fast_valid ↔ check_contract` 等价性。
+4. **Python `hypothesis` 存储状态机差分与路由/运行时确定性回归**（`apps/server-py/tests/test_store_property.py`、`test_contract_parity_regressions.py`、`test_runtime_regressions.py`、`test_store.py`）：产物版本单调与历史不可变、专用 finalize、Prose `expectedHumanStatus` 防覆盖、生成提交 CAS（INV-10）、Setting extension 原子审批/取消与重放对账（INV-08）、#75 错误优先级表、命令 `command` 观测回执、未完成 Beat 再生、静态单次解码与 416 信封、LLM 总墙钟超时/围栏/取消传播、`A4N_SEED_DEMO`、外部写锁下事件循环不被冻结、v1–v5 迁移幂等与未知结构拒绝。
+5. **CLI 录制恢复**（`apps/cli/test/step-record-meta-failure.test.ts` + `apps/server-py/tests/test_runner.py`）：`result.json` 已发布而 `meta.json` 最终替换失败时保留已发布结果并由 `markStepRecordUnknown` 标记 `incomplete`，不覆盖成功产物。

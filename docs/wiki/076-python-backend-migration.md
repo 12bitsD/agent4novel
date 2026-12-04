@@ -19,10 +19,10 @@ last_context_reviewed: "2026-12-04"
 
 - **读取时机**：修改后端 API、SQLite 存储、流水线、模型运行时、Web/CLI 传输类型或运行基准/形式化检验时。
 - **原始目的**：用户要求优化性能、精简一半代码且不破坏行为、把历史修复转为属性测试、提炼并形式化证明隐式不变量，且后端只允许使用 Python/Rust/C++；用户在 Plan mode 选择了 **Python FastAPI 契约等价重写**。
-- **实际落地**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx`）接管全部 33 条路由与 `run-step` worker；`apps/server` TS 包整体删除；Web 改由 OpenAPI 生成类型驱动，移除 `hono` 与 `@agent4novel/server` 依赖；建立 `formal/model_check.py` 穷尽式有界模型检验及 TS/Python 双侧差分属性测试。
-- **当前价值**：公开 HTTP 协议、错误优先级、SQLite v5 schema/迁移、CAS 与卷恢复完全兼容；书架读取 p50 提速约 8x；后端+契约（不含脚本/生成物）生产代码减少 53.3%。
+- **实际落地**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx` + mypy/ruff）接管全部 33 条路由与 `run-step` worker；`apps/server` TS 包整体删除；Zod 契约由 `packages/contracts/src/openapi.ts` 确定性导出 `openapi.json`，Web 改由生成的 `RpcRouteTree` 驱动；建立 `formal/model_check.py` 穷尽式有界模型检验（`INV-01`..`INV-11` + 6 变异反例）及 TS `fast-check`（驱动真实 Python 进程）/ Python `hypothesis` 双侧差分属性测试。
+- **当前价值**：公开 HTTP 协议、错误优先级、命令观测回执、SQLite v5 schema/迁移、CAS、`A4N_SEED_DEMO` 与卷恢复完全兼容；生产对生产 `listWorks` p50 提速 4.68x、`saveProseCas` 1.91x；手写后端代码减少 57.6%，手写后端+契约减少 48.6%（派生产物口径见审计报告）。
 - **后续变化**：无。
-- **代码入口**：`apps/server-py/src/agent4novel_server/{app,pipeline,store,contracts,llm,author_config,static_web,runner}.py`；`packages/contracts/openapi.json`；`formal/model_check.py`。
+- **代码入口**：`apps/server-py/src/agent4novel_server/{app,pipeline,store,contracts,llm,author_config,static_web,runner,seed,main}.py`；`packages/contracts/{openapi.json,src/openapi.ts,scripts/export-openapi.ts}`；`formal/model_check.py`。
 
 ## 设计目的
 
@@ -34,24 +34,24 @@ last_context_reviewed: "2026-12-04"
 
 ## 技术方案
 
-1. **先冻结契约再重写**：从 33 条路由清单导出 OpenAPI 3.1（`packages/contracts/openapi.json`），编写语言无关黑盒套件 `scripts/http-contract-suite.mjs` 在 TS 基线上校准真实错误码（如 `bad-json`、`invalid-content`、Beat 缺失返回 `beat-gate-not-ready`、Outline 同版重放幂等）。
-2. **形式化与属性测试**：`formal/model_check.py` 用标准库 BFS 穷尽有界状态空间（`max_version=2` 2,607 状态；`max_version=3` 29 万+状态），检验 INV-01..INV-10，并对 4 类注入缺陷输出最短反例；TS 用 `fast-check`、Python 用 `hypothesis` 对照同一 `ReferenceModel`（区分 `boundary="route" | "store"`）做差分测试。
-3. **Python 后端**：`contracts.py` 将 OpenAPI 编译为原生谓词（热路径布尔校验，失败回退 `jsonschema` 生成 `issues`）；`store.py` 单实现兼容文件与 `:memory:`，`list_works` 单 SQL 计数 + 单遍校验；`llm.py` 使用 `httpx` 连接池并自适应 SSE 流式与普通 JSON；`author_config.py` 保留 `0600` + `fsync` + 排他硬链接原子发布；`static_web.py` 保留 `O_NOFOLLOW` + inode/realpath 复核。
-4. **客户端解耦**：`scripts/generate-ts-types.mjs` 生成紧凑 `RpcRouteTree`（286 行），Web `rpc-client.ts` 用零依赖 Proxy 实现原链式签名，33 路由编译期哨兵继续生效；CLI `run-step` 调用 `agent4novel_server.runner`（支持 `A4N_STEP_WORKER` 覆盖）。
+1. **单一契约链（确定性导出）**：`packages/contracts/src/openapi.ts` 直接遍历 Zod v3 `_def` 导出 `packages/contracts/openapi.json`（129 schema / 33 操作，`$ref` 去重后 9,380 行），保留最紧链式边界（如 `shortText.max(120)` 实际生效 100），并用运行时探针标注 `x-trim: before|after`、`x-non-blank`、`uniqueItems`、`x-datetime-offset`；`openapi-contract.test.ts` 强制导出结果与落盘文件零漂移。语言无关黑盒套件 `scripts/http-contract-suite.mjs`（127 断言）校验全部路由与错误信封。
+2. **形式化与属性测试**：`formal/model_check.py` 穷尽有界状态空间（`max_version=2` 穷尽 6,253 状态 / 59,267 迁移 0 违例；`max_version=3` 100 万状态 / 878 万迁移 0 违例触及上限），检验 `INV-01`..`INV-11`（含失败迁移后置锁检查），并对 6 类注入缺陷输出 ≤4 步最短反例；TS `fast-check`（`packages/contracts/test/property/model-differential.property.test.ts`）驱动真实 Python 服务与 `--stdio` oracle 对账 12 类命令，Python `hypothesis` 覆盖存储状态机差分与 23 项历史 bug 属性。
+3. **Python 后端**：`contracts.py` 将 OpenAPI 编译为原生谓词 `fast_valid`（含 `jsonValueSchema` 单遍快路径与跨字段传递闭包剪枝），失败回退扩展 `jsonschema` 生成 `issues`，`_semantic_issues` 覆盖全部 Zod `superRefine`，`normalize_contract` 执行 `.trim()` 规范化；`app.py` 严格对齐 TS 的 404/400/409/422/413 检查顺序与 bodyLimit，并通过 `validate_outbound_contract` 中间件做出口契约验证；`pipeline.py` 将命令输入校验与再生锁纳入 `_observe`（422/409 均带完整 `command` 回执），未完成 Beat 草稿仅用 `assert_beat_ids`；`store.py` 单实现兼容文件与 `:memory:`，可重入锁 + 线程局部事务深度配合 `asyncio.to_thread` 避免阻塞事件循环；`llm.py` 使用 `httpx` 连接池、SSE/JSON 自适应、Markdown 围栏剥离、全程 `asyncio.timeout` 总墙钟超时与零重试；`author_config.py` 保留 `0600` + `fsync` + 排他硬链接原子发布并拒绝重复 YAML key/alias；`static_web.py` 基于 `raw_path` 单次解码、`O_NOFOLLOW` + inode/realpath 复核与 416 JSON 错误包；`seed.py` 恢复 `A4N_SEED_DEMO=1` 空库播种。
+4. **客户端解耦**：`scripts/generate-ts-types.mjs` 生成紧凑 `RpcRouteTree`（286 行），Web `rpc-client.ts` 用零依赖 Proxy 实现原链式签名，33 路由编译期哨兵继续生效；CLI `run-step` 调用 `agent4novel_server.runner`（`A4N_STEP_WORKER` 支持可执行路径或 JSON argv，不使用 shell）。
 
 ## 代码落点
 
 - 后端：`apps/server-py/src/agent4novel_server/`、`apps/server-py/pyproject.toml`、`apps/server-py/uv.lock`。
-- 契约与类型：`packages/contracts/openapi.json`、`packages/contracts/src/{route-inventory,openapi}.ts`、`packages/contracts/src/generated/api.ts`、`scripts/generate-ts-types.mjs`。
-- 形式化与基准：`formal/{INVARIANTS.md,model_check.py,test_model_check.py}`、`scripts/{bench-baseline,http-contract-suite}.mjs`、`docs/research/{performance-baseline,historical-bug-inventory}.md`。
+- 契约与类型：`packages/contracts/openapi.json`、`packages/contracts/src/{route-inventory,openapi}.ts`、`packages/contracts/scripts/export-openapi.ts`、`packages/contracts/src/generated/api.ts`、`scripts/generate-ts-types.mjs`。
+- 形式化与基准：`formal/{INVARIANTS.md,model_check.py,test_model_check.py}`、`packages/contracts/test/property/`、`apps/server-py/tests/{test_historical_properties,test_store_property,test_contract_parity_regressions,test_runtime_regressions}.py`、`scripts/{bench-baseline,http-contract-suite,python-test-server}.mjs`、`docs/research/{performance-baseline,historical-bug-inventory}.md`。
 - 运行与容器：`Dockerfile`、`compose.yaml`、`.github/workflows/ci.yml`、`scripts/{production-smoke,container-smoke}.mjs`、`docs/adr/0004-python-fastapi-backend.md`。
 
 ## 测试与验证
 
-- Python：`uv run --directory apps/server-py pytest`（27 项，含 33 路由进程内契约、`hypothesis` 状态机差分、真实子进程 EADDRINUSE/SIGTERM 退出 0/重启恢复）。
-- 形式化：`python3 -m unittest formal.test_model_check -v`（4 项）与 `python3 -m formal.model_check`（0 违例，4 变异全部检出）。
-- TS：`pnpm test`（contracts 144、cli 254、web 256 全绿）、`pnpm typecheck`、`pnpm build`、`pnpm lint` 全绿。
-- 真实链路：真实 uvicorn 进程通过 `node scripts/http-contract-suite.mjs --url ...`（33 路由 / 117 断言）；`node scripts/production-smoke.mjs` 与 `node scripts/container-smoke.mjs`（同源 Web/API、非 root 容器、双章 CLI、容器重建与整卷备份恢复）全部 PASS。
+- Python：`uv run --directory apps/server-py pytest`（66 项，含 33 路由契约、历史属性、存储状态机差分、路由/运行时评审回归、真实子进程生命周期与录制失败路径）。
+- 形式化：`python3 -m unittest formal.test_model_check -v`（10 项）与 `python3 -m formal.model_check`（v2 穷尽 0 违例，6 变异全部检出）。
+- TS 与静态门禁：`pnpm test`（contracts 151、cli 254、web 256）、`pnpm typecheck`（mypy + tsc）、`pnpm lint`（ruff + eslint）、`pnpm build`。
+- 真实链路：真实 uvicorn 进程通过 `node scripts/http-contract-suite.mjs --url ...`（33 路由 / 127 断言）；`node scripts/production-smoke.mjs` 与 `node scripts/container-smoke.mjs`。
 - 性能与行数：见 [性能与代码量审计](../research/performance-baseline.md)。
 
 ### 完成审核证据
@@ -60,9 +60,9 @@ last_context_reviewed: "2026-12-04"
 
 ## 边界与非目标
 
-- 未做全程序无界数学证明；形式化结论限定在 `max_version` 有界状态空间内，实现一致性由差分属性测试保障。
-- 远程 LLM 生成墙钟受供应商限制，不承诺 100x 端到端提速。
-- CLI 恢复矩阵与前端代码未为凑行数删减；后续如需进一步压缩 CLI，可在独立票据中表驱动化 Beat/Prose 恢复分支。
+- 未做全程序无界数学证明；形式化结论限定在 `max_version` 有界状态空间内（v2 穷尽，v3 限 100 万状态），实现一致性由双侧差分属性测试保障。
+- 远程 LLM 生成墙钟受供应商限制，不承诺 100x 端到端提速；SSE 已在传输层启用，但 Web/CLI 渐进流式渲染与客户端断连自动取消上游请求（#73 剩余项）未在本票接线。
+- CLI 恢复矩阵、Web 前端 Zod 表单校验与测试未为凑行数删减；计入派生的 `openapi.json` 物理行时总行数上升，口径已在审计报告中透明披露。
 - 默认仅本地分支交付，远端 issue/PR/merge 需用户显式决定。
 
 ## 上下文演进

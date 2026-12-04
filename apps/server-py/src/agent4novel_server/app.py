@@ -1,30 +1,41 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import re
 import time
 import uuid
 from contextlib import asynccontextmanager
-from pathlib import Path
 from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
 
 from .author_config import AuthorConfigService
-from .contracts import check_contract, openapi_document, parse_contract
+from .contracts import (
+    MAX_SAFE_INTEGER,
+    UUID_RE,
+    check_contract,
+    fast_valid,
+    normalize_contract,
+    openapi_document,
+    utf16_length,
+)
 from .errors import ContractValidationError, KnownError, StoreContractError
 from .llm import ModelRuntime
 from .pipeline import CommandError, Pipeline, chapter_workflow, production_definition, work_view, workflow_of
-from .setting_extension import pending_chapter
+from .seed import seed_demo as seed_demo_works
 from .static_web import serve_static, validate_web_root
 from .steps import fake_steps, real_steps
 from .store import SqliteStore
-from .telemetry import current_request, diagnostics_for, record_command, request_scope, safe_log
+from .telemetry import diagnostics_for, record_command, request_scope, safe_log
 
 GENERIC_STATUSES = {
+    "bad-json": 400,
     "invalid-input": 400,
+    "payload-too-large": 413,
+    "not-found": 404,
     "work-not-found": 404,
     "artifact-not-found": 404,
     "chapter-not-ready": 409,
@@ -39,10 +50,12 @@ GENERIC_STATUSES = {
     "prose-approval-required": 409,
     "prose-gate-not-ready": 409,
     "direction-not-selected": 409,
+    "invalid-content": 422,
     "input-budget-exceeded": 422,
     "llm-invalid-output": 502,
     "llm-unavailable": 503,
     "llm-timeout": 504,
+    "internal-error": 500,
 }
 EXTENSION_STATUSES = {
     "invalid-input": 400,
@@ -66,6 +79,45 @@ COMMAND_STATUSES = {
     "llm-timeout": 504,
 }
 
+COMMAND_SCHEMAS = {
+    "approve-beat": "beatApproveRequestSchema",
+    "regenerate-beat": "beatRegenerateRequestSchema",
+    "approve-prose": "proseApproveRequestSchema",
+    "regenerate-prose": "proseRegenerateRequestSchema",
+    "save-prose": "proseSaveRequestSchema",
+}
+
+JS_NUMBER_RE = re.compile(r"^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$")
+
+
+def _coerce_positive_safe_int(raw: str) -> int | None:
+    text = raw.strip()
+    if not text:
+        return None
+    if re.match(r"^[+-]?0[xX][0-9a-fA-F]+$", text):
+        value = int(text, 16)
+    elif JS_NUMBER_RE.match(text):
+        number = float(text)
+        if not number.is_integer():
+            return None
+        value = int(number)
+    else:
+        return None
+    return value if 1 <= value <= MAX_SAFE_INTEGER else None
+
+
+def _route_response_schemas() -> dict[tuple[str, str], dict[int, str]]:
+    table: dict[tuple[str, str], dict[int, str]] = {}
+    for path, methods in openapi_document()["paths"].items():
+        for method, op in methods.items():
+            statuses: dict[int, str] = {}
+            for status, spec in (op.get("responses") or {}).items():
+                schema = ((spec.get("content") or {}).get("application/json") or {}).get("schema") or {}
+                if "$ref" in schema and 200 <= int(status) < 300:
+                    statuses[int(status)] = schema["$ref"].rsplit("/", 1)[-1]
+            table[(method.upper(), path)] = statuses
+    return table
+
 
 def _error_body(err: KnownError) -> dict[str, Any]:
     body: dict[str, Any] = {"code": err.code, "message": err.message, "retryable": err.retryable}
@@ -74,8 +126,14 @@ def _error_body(err: KnownError) -> dict[str, Any]:
     return body
 
 
-def _format_issues(issues: list[dict[str, Any]]) -> dict[str, Any]:
-    formatted: dict[str, Any] = {"issues": [{"path": i["path"], "code": i["code"], "message": "invalid field"} for i in issues[:128]]}
+def _format_issues(issues: list[dict[str, Any]], *, command_content: bool = False) -> dict[str, Any]:
+    mapped = []
+    for issue in issues[:128]:
+        path = list(issue["path"])
+        if command_content and (not path or path[0] not in ("content", "instructions")):
+            path = ["content", *path]
+        mapped.append({"path": path, "code": issue["code"], "message": "invalid field"})
+    formatted: dict[str, Any] = {"issues": mapped}
     if len(issues) > 128:
         formatted["issueCount"] = len(issues)
         formatted["issuesTruncated"] = True
@@ -86,9 +144,16 @@ def _unavailable() -> JSONResponse:
     return JSONResponse({"code": "internal-error", "message": "response unavailable", "retryable": False}, status_code=500)
 
 
-async def _read_json(request: Request, max_bytes: int) -> tuple[Any | None, str | None]:
+def _input_error(code: str, message: str, issues: list[dict[str, Any]] | None = None, status: int = 400) -> JSONResponse:
+    body: dict[str, Any] = {"code": code, "message": message, "retryable": False}
+    if issues:
+        body.update(_format_issues(issues))
+    return JSONResponse(body, status_code=status)
+
+
+async def _read_json(request: Request, max_bytes: int | None) -> tuple[Any | None, str | None]:
     raw = await request.body()
-    if len(raw) > max_bytes:
+    if max_bytes is not None and len(raw) > max_bytes:
         return None, "payload-too-large"
     try:
         return json.loads(raw.decode("utf-8")), None
@@ -101,11 +166,15 @@ def create_app(
     data_dir: str,
     web_root: str | None = None,
     env: dict[str, str] | None = None,
+    seed_demo: bool = False,
 ) -> FastAPI:
     os.makedirs(data_dir, mode=0o700, exist_ok=True)
     store = SqliteStore(os.path.join(data_dir, "agent4novel.sqlite"))
+    if seed_demo:
+        seed_demo_works(store)
     runtime = ModelRuntime(dict(os.environ if env is None else env))
     validated_web = validate_web_root(web_root) if web_root else None
+    response_schemas = _route_response_schemas()
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
@@ -129,6 +198,29 @@ def create_app(
     author_config.on_saved = pipeline.clear_failure
     app.state.pipeline = pipeline
     app.state.author_config = author_config
+
+    @app.middleware("http")
+    async def validate_outbound_contract(request: Request, call_next: Any) -> Response:
+        response = await call_next(request)
+        if not request.url.path.startswith("/api/") or not hasattr(response, "body"):
+            return response
+        route = request.scope.get("route")
+        route_path = getattr(route, "path", None)
+        schemas = response_schemas.get((request.method, route_path)) if route_path else None
+        if schemas is None:
+            return response
+        if "application/json" not in response.headers.get("content-type", ""):
+            return _unavailable()
+        try:
+            payload = json.loads(response.body)
+        except Exception:
+            return _unavailable()
+        if response.status_code >= 400:
+            return response if fast_valid("httpErrorSchema", payload) else _unavailable()
+        schema_name = schemas.get(response.status_code)
+        if schema_name is not None and not fast_valid(schema_name, payload):
+            return _unavailable()
+        return response
 
     @app.exception_handler(404)
     async def not_found_handler(request: Request, _exc: Any) -> Response:
@@ -168,87 +260,102 @@ def create_app(
         return {"status": "ok"}
 
     @app.get("/api/works")
-    async def list_works() -> list[dict[str, Any]]:
+    def list_works() -> list[dict[str, Any]]:
         return store.list_works()
 
     @app.post("/api/works", status_code=201)
     async def create_work(request: Request) -> JSONResponse:
-        body, parse_err = await _read_json(request, 2 * 1024 * 1024)
+        body, parse_err = await _read_json(request, None)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err)
         issues = check_contract("workCreateRequestSchema", body)
         if issues:
-            return JSONResponse({"code": "invalid-input", "message": "invalid input", "retryable": False, **_format_issues(issues)}, status_code=400)
-        return JSONResponse(store.create_work(body), status_code=201)
+            return _input_error("invalid-input", "invalid input", issues)
+        work = await asyncio.to_thread(store.create_work, normalize_contract("workCreateRequestSchema", body))
+        return JSONResponse(work, status_code=201)
 
     @app.get("/api/works/{work_id}")
-    async def get_work(work_id: str) -> dict[str, Any]:
+    def get_work(work_id: str) -> dict[str, Any]:
         return work_view(store, pipeline, work_id)
 
     @app.put("/api/works/{work_id}/artifacts/creative")
     async def put_creative(work_id: str, request: Request) -> Response:
-        body, parse_err = await _read_json(request, 1024 * 1024)
+        if await asyncio.to_thread(store.get_work, work_id) is None:
+            return _input_error("work-not-found", "not found", status=404)
+        body, parse_err = await _read_json(request, None)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
-        if not isinstance(body, dict) or not isinstance(body.get("content"), dict):
-            return JSONResponse({"code": "invalid-content", "message": "invalid content", "retryable": False}, status_code=422)
-        return JSONResponse(pipeline.save_creative_draft(work_id, body["content"], body.get("expectedHeadVersion")))
+            return _input_error(parse_err, parse_err)
+        issues = check_contract("creativeDraftRequestSchema", body)
+        if issues:
+            return _input_error("invalid-content", "invalid content", issues, status=422)
+        normalized = normalize_contract("creativeDraftRequestSchema", body)
+        saved = await asyncio.to_thread(pipeline.save_creative_draft, work_id, normalized["content"], normalized["expectedHeadVersion"])
+        return JSONResponse(saved)
 
     @app.post("/api/works/{work_id}/artifacts/creative/select")
     async def select_creative(work_id: str, request: Request) -> Response:
-        body, parse_err = await _read_json(request, 1024 * 1024)
+        if await asyncio.to_thread(store.get_work, work_id) is None:
+            return _input_error("work-not-found", "not found", status=404)
+        body, parse_err = await _read_json(request, None)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err)
         issues = check_contract("selectCreativeRequestSchema", body)
         if issues:
-            return JSONResponse({"code": "invalid-input", "message": "invalid input", "retryable": False, **_format_issues(issues)}, status_code=400)
-        return JSONResponse(pipeline.select_creative(work_id, body["directionId"], body["expectedHeadVersion"]))
+            return _input_error("invalid-input", "invalid input", issues)
+        normalized = normalize_contract("selectCreativeRequestSchema", body)
+        selected = await asyncio.to_thread(pipeline.select_creative, work_id, normalized["directionId"], normalized["expectedHeadVersion"])
+        return JSONResponse(selected)
 
     @app.post("/api/works/{work_id}/artifacts/creative/regenerate")
     async def regenerate_creative(work_id: str, request: Request) -> Response:
         body, parse_err = await _read_json(request, 1024 * 1024)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err, status=413 if parse_err == "payload-too-large" else 400)
         issues = check_contract("creativeRegenerateRequestSchema", body)
         if issues:
-            content_only = all(i["path"] and i["path"][0] in ("instructions",) for i in issues)
-            return JSONResponse({"code": "invalid-content" if content_only else "invalid-input", "message": "invalid request", "retryable": False, **_format_issues(issues)}, status_code=422 if content_only else 400)
-        with request_scope(str(uuid.uuid4()), runtime.mode) as scope:
-            artifact = await pipeline.regenerate_creative(work_id, body)
-            _ = scope
+            return _input_error("invalid-input", "invalid creative regeneration request", issues)
+        with request_scope(str(uuid.uuid4()), runtime.mode):
+            artifact = await pipeline.regenerate_creative(work_id, normalize_contract("creativeRegenerateRequestSchema", body))
         return JSONResponse(artifact)
 
     @app.put("/api/works/{work_id}/artifacts/outline")
     async def put_outline(work_id: str, request: Request) -> Response:
-        body, parse_err = await _read_json(request, 1024 * 1024)
+        if await asyncio.to_thread(store.get_work, work_id) is None:
+            return _input_error("work-not-found", "not found", status=404)
+        body, parse_err = await _read_json(request, None)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
-        if not isinstance(body, dict) or not isinstance(body.get("content"), dict):
-            return JSONResponse({"code": "invalid-content", "message": "invalid content", "retryable": False}, status_code=422)
-        return JSONResponse(pipeline.save_outline_draft(work_id, body["content"], body.get("expectedHeadVersion")))
+            return _input_error(parse_err, parse_err)
+        issues = check_contract("outlineDraftRequestSchema", body)
+        if issues:
+            return _input_error("invalid-content", "invalid content", issues, status=422)
+        normalized = normalize_contract("outlineDraftRequestSchema", body)
+        saved = await asyncio.to_thread(pipeline.save_outline_draft, work_id, normalized["content"], normalized["expectedHeadVersion"])
+        return JSONResponse(saved)
 
     @app.post("/api/works/{work_id}/artifacts/outline/approve")
     async def approve_outline(work_id: str, request: Request) -> Response:
         body, parse_err = await _read_json(request, 4096)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err, status=413 if parse_err == "payload-too-large" else 400)
         issues = check_contract("outlineApprovalRequestSchema", body)
         if issues:
-            return JSONResponse({"code": "invalid-input", "message": "invalid outline approval request", "retryable": False, **_format_issues(issues)}, status_code=400)
-        return JSONResponse(pipeline.approve_outline(work_id, body["expectedArtifactId"], body["expectedHeadVersion"]))
+            return _input_error("invalid-input", "invalid outline approval request", issues)
+        normalized = normalize_contract("outlineApprovalRequestSchema", body)
+        approved = await asyncio.to_thread(pipeline.approve_outline, work_id, normalized["expectedArtifactId"], normalized["expectedHeadVersion"])
+        return JSONResponse(approved)
 
     @app.post("/api/works/{work_id}/artifacts/setting/approve")
     async def approve_setting(work_id: str, request: Request) -> Response:
         body, parse_err = await _read_json(request, 2 * 1024 * 1024)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
-        if not isinstance(body, dict):
-            return JSONResponse({"code": "invalid-input", "message": "invalid setting request", "retryable": False}, status_code=400)
+            return _input_error(parse_err, parse_err, status=413 if parse_err == "payload-too-large" else 400)
         issues = check_contract("settingApproveRequestSchema", body)
         if issues:
             content_error = all(i["path"] and i["path"][0] == "content" for i in issues)
-            return JSONResponse({"code": "invalid-content" if content_error else "invalid-input", "message": "invalid setting request", "retryable": False, **_format_issues(issues)}, status_code=422 if content_error else 400)
-        return JSONResponse(pipeline.approve_setting(work_id, body["expectedHeadVersion"], body["content"]))
+            return _input_error("invalid-content" if content_error else "invalid-input", "invalid setting request", issues, status=422 if content_error else 400)
+        normalized = normalize_contract("settingApproveRequestSchema", body)
+        approved = await asyncio.to_thread(pipeline.approve_setting, work_id, normalized["expectedHeadVersion"], normalized["content"])
+        return JSONResponse(approved)
 
     def _advance_error(err: BaseException, scope: dict[str, Any]) -> JSONResponse:
         if isinstance(err, CommandError):
@@ -259,7 +366,7 @@ def create_app(
         if isinstance(err, KnownError):
             return JSONResponse(_error_body(err), status_code=GENERIC_STATUSES.get(err.code, 500))
         if isinstance(err, ContractValidationError):
-            return JSONResponse({"code": "invalid-input", "message": "invalid-input", "retryable": False, **_format_issues(err.issues)}, status_code=400)
+            return _input_error("invalid-input", "invalid-input", err.issues)
         return _unavailable()
 
     @app.post("/api/works/{work_id}/advance")
@@ -278,52 +385,67 @@ def create_app(
     async def start_chapter(work_id: str, request: Request) -> Response:
         body, parse_err = await _read_json(request, 4096)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err, status=413 if parse_err == "payload-too-large" else 400)
         if check_contract("startChapterRequestSchema", body):
-            return JSONResponse({"code": "invalid-input", "message": "invalid chapter start request", "retryable": False}, status_code=400)
+            return _input_error("invalid-input", "invalid chapter start request")
         with request_scope(str(uuid.uuid4()), runtime.mode) as scope:
             try:
-                outcome = await pipeline.start_chapter(work_id, body)
+                outcome = await pipeline.start_chapter(work_id, normalize_contract("startChapterRequestSchema", body))
             except BaseException as err:
                 return _advance_error(err, scope)
             return JSONResponse({**outcome, "telemetry": scope["telemetry"]})
 
     @app.get("/api/works/{work_id}/telemetry")
     async def get_telemetry(work_id: str, request: Request) -> Response:
+        if await asyncio.to_thread(store.get_work, work_id) is None:
+            return _input_error("work-not-found", "not found", status=404)
+        keys = list(request.query_params.keys())
+        if any(len(request.query_params.getlist(key)) != 1 for key in keys):
+            return _input_error("invalid-input", "invalid diagnostic query")
         params = dict(request.query_params)
-        if any(k not in ("requestId", "attemptId") for k in params):
-            return JSONResponse({"code": "invalid-input", "message": "invalid query", "retryable": False}, status_code=400)
-        if store.get_work(work_id) is None:
-            return JSONResponse({"code": "work-not-found", "message": "work not found", "retryable": False}, status_code=404)
+        if check_contract("diagnosticQuerySchema", params):
+            return _input_error("invalid-input", "invalid diagnostic query")
         return JSONResponse(diagnostics_for(work_id, params))
 
     @app.post("/api/works/{work_id}/approve")
     async def generic_approve(work_id: str, request: Request) -> Response:
-        body, parse_err = await _read_json(request, 4096)
+        body, parse_err = await _read_json(request, None)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
-        if check_contract("approveRequestSchema", body):
-            return JSONResponse({"code": "invalid-input", "message": "invalid input", "retryable": False}, status_code=400)
+            return _input_error(parse_err, parse_err)
+        issues = check_contract("approveRequestSchema", body)
+        if issues:
+            return _input_error("invalid-input", "invalid input", issues)
+        assert isinstance(body, dict)
         if body["kind"] == "creative":
-            return JSONResponse({"code": "direction-not-selected", "message": "creative must be approved via select", "retryable": False}, status_code=409)
-        pipeline.approve(work_id, body["kind"], body.get("chapter"))
-        return JSONResponse(pipeline.get_state(work_id))
+            return _input_error("direction-not-selected", "creative must be approved via POST .../artifacts/creative/select", status=409)
+
+        def _approve_sync() -> dict[str, Any]:
+            pipeline.approve(work_id, body["kind"], body.get("chapter"))
+            return pipeline.get_state(work_id)
+
+        return JSONResponse(await asyncio.to_thread(_approve_sync))
 
     @app.get("/api/works/{work_id}/artifacts/{kind}/{chapter}/versions/{version}")
-    async def get_historical_artifact(work_id: str, kind: str, chapter: int, version: int, request: Request) -> Response:
-        if kind not in ("beat", "prose") or chapter < 1 or version < 1:
-            return JSONResponse({"code": "invalid-input", "message": "invalid history query", "retryable": False}, status_code=400)
+    async def get_historical_artifact(work_id: str, kind: str, chapter: str, version: str, request: Request) -> Response:
+        chapter_num = _coerce_positive_safe_int(chapter)
+        version_num = _coerce_positive_safe_int(version)
         artifact_id = request.query_params.get("artifactId")
-        if not artifact_id:
-            return JSONResponse({"code": "invalid-input", "message": "missing artifactId", "retryable": False}, status_code=400)
-        if store.get_work(work_id) is None:
-            return JSONResponse({"code": "work-not-found", "message": "work not found", "retryable": False}, status_code=404)
-        artifact = store.get_artifact_version(work_id, kind, chapter, artifact_id, version)
+        if (
+            kind not in ("beat", "prose")
+            or chapter_num is None
+            or version_num is None
+            or not artifact_id
+            or utf16_length(artifact_id) > 128
+        ):
+            return _input_error("invalid-input", "invalid historical artifact reference")
+        if await asyncio.to_thread(store.get_work, work_id) is None:
+            return _input_error("work-not-found", "work not found", status=404)
+        artifact = await asyncio.to_thread(store.get_artifact_version, work_id, kind, chapter_num, artifact_id, version_num)
         if artifact is None:
-            return JSONResponse({"code": "artifact-not-found", "message": "artifact version not found", "retryable": False}, status_code=404)
+            return _input_error("artifact-not-found", "artifact version not found", status=404)
         return JSONResponse(artifact)
 
-    def _reject_command(kind: str, operation: str, scope: dict[str, Any], code: str, work_id: str) -> JSONResponse:
+    def _reject_command(operation: str, scope: dict[str, Any], code: str, work_id: str) -> JSONResponse:
         command = {
             "kind": "request-rejected",
             "requestId": scope["requestId"],
@@ -349,48 +471,63 @@ def create_app(
             "nextStepId": state.get("nextStepId"),
         }
 
+    def _command_error_response(err: CommandError, scope: dict[str, Any]) -> JSONResponse:
+        before_response = err.command.get("failureStage") != "response"
+        known = err.cause if before_response and isinstance(err.cause, KnownError) else None
+        code = err.code if before_response or err.code != "invalid-content" else "internal-error"
+        payload: dict[str, Any] = {
+            "code": code,
+            "message": code,
+            "retryable": known.retryable if known else False,
+            "command": err.command,
+            "telemetry": scope["telemetry"],
+        }
+        if known and known.input_budget:
+            payload["inputBudget"] = known.input_budget
+        if before_response and isinstance(err.cause, ContractValidationError) and code == "invalid-content":
+            payload.update(_format_issues(err.cause.issues, command_content=True))
+        status = COMMAND_STATUSES.get(code, 409 if known is not None else 500)
+        return JSONResponse(payload, status_code=status)
+
     async def _handle_domain_command(kind: str, operation: str, work_id: str, request: Request) -> Response:
         with request_scope(str(uuid.uuid4()), runtime.mode) as scope:
             body, parse_err = await _read_json(request, 1024 * 1024)
             if parse_err:
-                return _reject_command(kind, operation, scope, parse_err, work_id)
-            if not isinstance(body, dict):
-                return _reject_command(kind, operation, scope, "bad-json", work_id)
-            chapter = body.get("chapter")
-            if not isinstance(chapter, int) or isinstance(chapter, bool) or chapter < 1:
-                return _reject_command(kind, operation, scope, "unsupported-chapter", work_id)
+                return _reject_command(operation, scope, parse_err, work_id)
             head_schema = "proseSaveRequestHeadSchema" if operation == "save-prose" else f"{kind}RequestHeadSchema"
-            head_issues = check_contract(head_schema, {k: v for k, v in body.items() if k in ("chapter", "expectedArtifactId", "expectedHeadVersion", "expectedHumanStatus")})
+            head_subset = (
+                {k: v for k, v in body.items() if k in ("chapter", "expectedArtifactId", "expectedHeadVersion", "expectedHumanStatus")}
+                if isinstance(body, dict)
+                else body
+            )
+            head_issues = check_contract(head_schema, head_subset)
             if head_issues:
-                return _reject_command(kind, operation, scope, "invalid-input", work_id)
-            schema_name = {
-                "approve-beat": "beatApproveRequestSchema",
-                "regenerate-beat": "beatRegenerateRequestSchema",
-                "approve-prose": "proseApproveRequestSchema",
-                "regenerate-prose": "proseRegenerateRequestSchema",
-                "save-prose": "proseSaveRequestSchema",
-            }[operation]
+                unsupported = any(i["path"] and i["path"][0] == "chapter" for i in head_issues)
+                return _reject_command(operation, scope, "unsupported-chapter" if unsupported else "invalid-input", work_id)
+            assert isinstance(body, dict)
+            chapter = body["chapter"]
+            schema_name = COMMAND_SCHEMAS[operation]
             issues = check_contract(schema_name, body)
-            if issues and any(not i["path"] or i["path"][0] not in ("content", "instructions", "regeneration") for i in issues):
-                if any(i["path"] and i["path"][0] == "regeneration" for i in issues) and not any(
-                    not i["path"] or i["path"][0] not in ("content", "instructions", "regeneration") for i in issues
-                ):
-                    pass
-                else:
-                    return _reject_command(kind, operation, scope, "invalid-input", work_id)
+            if any(not i["path"] or i["path"][0] not in ("content", "instructions") for i in issues):
+                return _reject_command(operation, scope, "invalid-input", work_id)
+            expected_head: dict[str, Any] = {"artifactId": body["expectedArtifactId"], "version": body["expectedHeadVersion"]}
+            if operation == "save-prose":
+                expected_head["humanStatus"] = body["expectedHumanStatus"]
             try:
                 if issues:
-                    raise ContractValidationError(issues)
+                    await pipeline.observe_invalid_command(kind, operation, work_id, chapter, expected_head, issues, body.get("regeneration"))
+                    raise RuntimeError("unreachable")
+                normalized = normalize_contract(schema_name, body)
                 if operation == "approve-beat":
-                    result = await pipeline.approve_beat(work_id, chapter, body["expectedArtifactId"], body["expectedHeadVersion"], body["content"])
+                    result = await pipeline.approve_beat(work_id, chapter, normalized["expectedArtifactId"], normalized["expectedHeadVersion"], normalized["content"])
                 elif operation == "regenerate-beat":
-                    result = await pipeline.regenerate_beat(work_id, body)
+                    result = await pipeline.regenerate_beat(work_id, normalized)
                 elif operation == "approve-prose":
-                    result = await pipeline.approve_prose(work_id, chapter, body["expectedArtifactId"], body["expectedHeadVersion"], body["content"])
+                    result = await pipeline.approve_prose(work_id, chapter, normalized["expectedArtifactId"], normalized["expectedHeadVersion"], normalized["content"])
                 elif operation == "save-prose":
-                    result = await pipeline.save_prose(work_id, body)
+                    result = await pipeline.save_prose(work_id, normalized)
                 else:
-                    result = await pipeline.regenerate_prose(work_id, body)
+                    result = await pipeline.regenerate_prose(work_id, normalized)
                 return JSONResponse(
                     {
                         **result,
@@ -399,26 +536,7 @@ def create_app(
                     }
                 )
             except CommandError as err:
-                before_response = err.command.get("failureStage") != "response"
-                known = err.cause if before_response and isinstance(err.cause, KnownError) else None
-                payload: dict[str, Any] = {
-                    "code": err.code,
-                    "message": err.code,
-                    "retryable": known.retryable if known else False,
-                    "command": err.command,
-                    "telemetry": scope["telemetry"],
-                }
-                if known and known.input_budget:
-                    payload["inputBudget"] = known.input_budget
-                if before_response and isinstance(err.cause, ContractValidationError) and err.code == "invalid-content":
-                    payload.update(_format_issues(err.cause.issues))
-                status = COMMAND_STATUSES.get(err.code, 409 if known is not None else (422 if isinstance(err.cause, ContractValidationError) and err.code == "invalid-content" else 500))
-                return JSONResponse(payload, status_code=status)
-            except ContractValidationError as err:
-                return JSONResponse(
-                    {"code": "invalid-content", "message": "invalid-content", "retryable": False, **_format_issues(err.issues), "telemetry": scope["telemetry"]},
-                    status_code=422,
-                )
+                return _command_error_response(err, scope)
 
     @app.post("/api/works/{work_id}/artifacts/beat/approve")
     async def beat_approve(work_id: str, request: Request) -> Response:
@@ -444,11 +562,11 @@ def create_app(
     async def beat_select(work_id: str, request: Request) -> Response:
         body, parse_err = await _read_json(request, 1024 * 1024)
         if parse_err:
-            return JSONResponse({"code": parse_err, "message": parse_err, "retryable": False}, status_code=413 if parse_err == "payload-too-large" else 400)
+            return _input_error(parse_err, parse_err, status=413 if parse_err == "payload-too-large" else 400)
         issues = check_contract("beatVariantSelectionRequestSchema", body)
         if issues:
-            return JSONResponse({"code": "invalid-input", "message": "invalid input", "retryable": False, **_format_issues(issues)}, status_code=400)
-        return JSONResponse(await pipeline.select_beat_variant(work_id, body))
+            return _input_error("invalid-input", "invalid beat variant selection", issues)
+        return JSONResponse(await pipeline.select_beat_variant(work_id, normalize_contract("beatVariantSelectionRequestSchema", body)))
 
     def _config_error(err: BaseException) -> JSONResponse:
         if isinstance(err, KnownError):
@@ -457,7 +575,7 @@ def create_app(
         return _unavailable()
 
     @app.get("/api/works/{work_id}/agent-config")
-    async def get_agent_config(work_id: str) -> Response:
+    def get_agent_config(work_id: str) -> Response:
         try:
             return JSONResponse(author_config.get(work_id))
         except BaseException as err:
@@ -468,12 +586,13 @@ def create_app(
         try:
             raw = await request.body()
             if len(raw) > 196_608:
-                return JSONResponse({"code": "payload-too-large", "message": "configuration request exceeds byte limit", "retryable": False}, status_code=413)
+                return _input_error("payload-too-large", "configuration request exceeds byte limit", status=413)
             try:
                 body = json.loads(raw.decode("utf-8"))
             except Exception as err:
                 raise KnownError("config-invalid", "invalid configuration request") from err
-            return JSONResponse(author_config.save(work_id, body))
+            saved = await asyncio.to_thread(author_config.save, work_id, body)
+            return JSONResponse(saved)
         except BaseException as err:
             return _config_error(err)
 
@@ -482,17 +601,18 @@ def create_app(
         try:
             raw = await request.body()
             if len(raw) > 196_608:
-                return JSONResponse({"code": "payload-too-large", "message": "configuration request exceeds byte limit", "retryable": False}, status_code=413)
+                return _input_error("payload-too-large", "configuration request exceeds byte limit", status=413)
             try:
                 body = json.loads(raw.decode("utf-8"))
             except Exception as err:
                 raise KnownError("config-invalid", "invalid configuration request") from err
-            return JSONResponse(author_config.upload(work_id, body))
+            uploaded = await asyncio.to_thread(author_config.upload, work_id, body)
+            return JSONResponse(uploaded)
         except BaseException as err:
             return _config_error(err)
 
     @app.get("/api/works/{work_id}/agent-files/{file_id}")
-    async def get_agent_file(work_id: str, file_id: str) -> Response:
+    def get_agent_file(work_id: str, file_id: str) -> Response:
         try:
             return JSONResponse(author_config.read_file(work_id, file_id))
         except BaseException as err:
@@ -509,29 +629,33 @@ def create_app(
         try:
             raw = await request.body()
             if len(raw) > 196_608:
-                return JSONResponse({"code": "payload-too-large", "message": "selection request exceeds byte limit", "retryable": False}, status_code=413)
+                return _input_error("payload-too-large", "selection request exceeds byte limit", status=413)
             try:
                 body = json.loads(raw.decode("utf-8"))
             except Exception as err:
                 raise KnownError("bad-example-invalid", "invalid selection request") from err
-            return JSONResponse(store.mark_bad_example(work_id, body))
+            marked = await asyncio.to_thread(store.mark_bad_example, work_id, body)
+            return JSONResponse(marked)
         except BaseException as err:
             return _bad_example_error(err)
 
     @app.get("/api/works/{work_id}/bad-examples")
-    async def list_bad_examples(work_id: str, request: Request) -> Response:
+    def list_bad_examples(work_id: str, request: Request) -> Response:
         try:
             query: dict[str, int] = {}
             for key, value in request.query_params.items():
                 if key not in ("chapter", "after") or len(request.query_params.getlist(key)) != 1 or not re.fullmatch(r"[1-9][0-9]*", value):
                     raise KnownError("bad-example-invalid", "invalid selection query")
-                query[key] = int(value)
+                parsed = int(value)
+                if parsed > MAX_SAFE_INTEGER:
+                    raise KnownError("bad-example-invalid", "invalid selection query")
+                query[key] = parsed
             return JSONResponse(store.list_bad_examples(work_id, query))
         except BaseException as err:
             return _bad_example_error(err)
 
     @app.get("/api/works/{work_id}/bad-examples/{sample_id}")
-    async def get_bad_example(work_id: str, sample_id: str) -> Response:
+    def get_bad_example(work_id: str, sample_id: str) -> Response:
         try:
             record = store.get_bad_example(work_id, sample_id)
             if record is None:
@@ -540,53 +664,50 @@ def create_app(
         except BaseException as err:
             return _bad_example_error(err)
 
-    UUID_RE = re.compile(r"^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$")
-
     def _extension_error(err: BaseException) -> JSONResponse:
         if isinstance(err, KnownError) and err.code in EXTENSION_STATUSES:
             return JSONResponse({"code": err.code, "message": err.code, "retryable": False}, status_code=EXTENSION_STATUSES[err.code])
         return _unavailable()
 
     @app.get("/api/works/{work_id}/setting-extensions/{request_id}")
-    async def get_setting_extension(work_id: str, request_id: str) -> Response:
+    def get_setting_extension(work_id: str, request_id: str) -> Response:
         if not UUID_RE.match(request_id):
-            return JSONResponse({"code": "invalid-input", "message": "invalid setting extension request", "retryable": False}, status_code=400)
+            return _input_error("invalid-input", "invalid setting extension request")
         try:
             return JSONResponse(store.get_setting_extension(work_id, request_id))
         except BaseException as err:
             return _extension_error(err)
 
     async def _post_extension(operation: str, work_id: str, request: Request, request_id: str | None = None) -> Response:
-        invalid = {"code": "invalid-input", "message": "invalid setting extension request", "retryable": False}
         if request_id is not None and not UUID_RE.match(request_id):
-            return JSONResponse(invalid, status_code=400)
+            return _input_error("invalid-input", "invalid setting extension request")
         raw = await request.body()
         if len(raw) > 2 * 1024 * 1024:
-            return JSONResponse({"code": "payload-too-large", "message": "setting extension body exceeds limit", "retryable": False}, status_code=413)
+            return _input_error("payload-too-large", "setting extension body exceeds limit", status=413)
         try:
             body = json.loads(raw.decode("utf-8"))
         except Exception:
-            return JSONResponse(invalid, status_code=400)
+            return _input_error("invalid-input", "invalid setting extension request")
         schema = "settingExtensionProposeRequestSchema" if operation == "propose" else "settingExtensionActionRequestSchema"
         issues = check_contract(schema, body)
         if issues:
             logical = operation == "propose" and all(i["path"] and i["path"][0] == "extension" and i["code"] == "too_big" for i in issues)
-            return JSONResponse(
-                {
-                    **({"code": "setting-extension-limit", "message": "setting extension exceeds logical limits", "retryable": False} if logical else invalid),
-                    **_format_issues(issues),
-                },
-                status_code=422 if logical else 400,
-            )
-        if request_id is not None and request_id != body["requestId"]:
-            return JSONResponse(invalid, status_code=400)
+            if logical:
+                return JSONResponse(
+                    {"code": "setting-extension-limit", "message": "setting extension exceeds logical limits", "retryable": False, **_format_issues(issues)},
+                    status_code=422,
+                )
+            return _input_error("invalid-input", "invalid setting extension request", issues)
+        normalized = normalize_contract(schema, body)
+        if request_id is not None and request_id != normalized["requestId"]:
+            return _input_error("invalid-input", "invalid setting extension request")
         try:
-            if operation == "propose":
-                receipt = store.propose_setting_extension(work_id, body)
-            elif operation == "approve":
-                receipt = store.approve_setting_extension(work_id, body)
-            else:
-                receipt = store.cancel_setting_extension(work_id, body)
+            action = {
+                "propose": store.propose_setting_extension,
+                "approve": store.approve_setting_extension,
+                "cancel": store.cancel_setting_extension,
+            }[operation]
+            receipt = await asyncio.to_thread(action, work_id, normalized)
             return JSONResponse(receipt, status_code=201 if operation == "propose" else 200)
         except BaseException as err:
             return _extension_error(err)

@@ -5,6 +5,7 @@ import os
 import re
 import socket
 import sys
+from collections.abc import Sequence
 from pathlib import Path
 
 import uvicorn
@@ -28,6 +29,33 @@ def _flag(env: dict[str, str], name: str) -> str:
     return value
 
 
+class AppServer(uvicorn.Server):
+    display_host: str = "127.0.0.1"
+    fallback_port: int = 8787
+    demo: bool = False
+
+    def _log_started_message(self, listeners: Sequence[socket.SocketType]) -> None:
+        bound_port = listeners[0].getsockname()[1] if listeners else self.fallback_port
+        print(f"agent4novel server listening on http://{self.display_host}:{bound_port}", flush=True)
+        if self.demo:
+            print("演示模式:未配置可用模型凭据,使用 FakeStep", flush=True)
+
+    def handle_exit(self, sig: int, frame: object) -> None:
+        _ = sig, frame
+        if self.should_exit:
+            self.force_exit = True
+        else:
+            self.should_exit = True
+
+
+def _is_ip(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+        return True
+    except ValueError:
+        return False
+
+
 def main() -> int:
     load_local_env()
     env = dict(os.environ)
@@ -38,6 +66,7 @@ def main() -> int:
             raise ValueError("A4N_DATA_DIR contains invalid characters")
         data_dir = str((root / raw_dir).resolve())
         container = _flag(env, "A4N_CONTAINER")
+        seed_demo = _flag(env, "A4N_SEED_DEMO") == "1"
         host = (env.get("A4N_HOST") or "127.0.0.1").strip()
         is_loopback = host == "localhost" or host == "::1" or (ipaddress.ip_address(host).is_loopback if _is_ip(host) else False)
         if not is_loopback and not (container == "1" and host == "0.0.0.0"):
@@ -48,9 +77,9 @@ def main() -> int:
         port = int(raw_port)
         serve_web = _flag(env, "A4N_SERVE_WEB") == "1"
         web_root = str(root / "apps" / "web" / "dist") if serve_web else None
-        if serve_web and not (Path(web_root) / "index.html").is_file():
+        if serve_web and web_root is not None and not (Path(web_root) / "index.html").is_file():
             raise WebBuildError()
-        app = create_app(data_dir=data_dir, web_root=web_root, env=env)
+        app = create_app(data_dir=data_dir, web_root=web_root, env=env, seed_demo=seed_demo)
     except WebBuildError:
         print("agent4novel startup failed; frontend build is unavailable; run pnpm build", file=sys.stderr)
         return 1
@@ -58,32 +87,13 @@ def main() -> int:
         print("agent4novel startup failed; check server, model and storage configuration", file=sys.stderr)
         return 1
 
-    display_host = f"[{host}]" if ":" in host else host
-    demo = app.state.demo
-
-    class _AppServer(uvicorn.Server):
-        def _log_started_message(self, listeners: list[socket.socket]) -> None:
-            bound_port = listeners[0].getsockname()[1] if listeners else port
-            print(f"agent4novel server listening on http://{display_host}:{bound_port}", flush=True)
-            if demo:
-                print("演示模式:未配置可用模型凭据,使用 FakeStep", flush=True)
-
-        def handle_exit(self, sig: int, frame: object) -> None:
-            _ = sig, frame
-            self.should_exit = True
-
     config = uvicorn.Config(app, host=host, port=port, log_level="warning", access_log=False, timeout_graceful_shutdown=5)
-    server = _AppServer(config)
+    server = AppServer(config)
+    server.display_host = f"[{host}]" if ":" in host else host
+    server.fallback_port = port
+    server.demo = app.state.demo
     server.run()
     return 0 if server.started else 1
-
-
-def _is_ip(host: str) -> bool:
-    try:
-        ipaddress.ip_address(host)
-        return True
-    except ValueError:
-        return False
 
 
 if __name__ == "__main__":

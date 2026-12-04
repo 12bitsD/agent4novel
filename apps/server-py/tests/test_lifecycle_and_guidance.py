@@ -9,7 +9,6 @@ import time
 import urllib.request
 import uuid
 
-import pytest
 
 from agent4novel_server.author_config import AuthorConfigService
 from agent4novel_server.llm import ModelRuntime

@@ -5,11 +5,11 @@ import mimetypes
 import os
 import re
 import stat
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from urllib.parse import unquote
 
 from starlette.requests import Request
-from starlette.responses import Response, StreamingResponse
+from starlette.responses import JSONResponse, Response, StreamingResponse
 
 IMMUTABLE_ASSET = re.compile(r"/assets/.+-[A-Za-z0-9_-]{8,}\.[A-Za-z0-9.]+$")
 
@@ -29,11 +29,18 @@ def validate_web_root(directory: str) -> Path:
         raise WebBuildError() from err
 
 
+def _raw_request_path(request: Request) -> str:
+    raw = request.scope.get("raw_path")
+    if isinstance(raw, (bytes, bytearray)):
+        return raw.decode("ascii", errors="replace")
+    return request.url.path
+
+
 def _static_path(raw_path: str) -> str | None:
-    if re.search(r"%2f", raw_path, re.IGNORECASE):
+    if re.search(r"%2f", raw_path, re.IGNORECASE) or re.search(r"%(?![0-9a-fA-F]{2})", raw_path):
         return None
     try:
-        path = unquote(raw_path, errors="strict")
+        path = unquote(raw_path, encoding="utf-8", errors="strict")
     except Exception:
         return None
     if (
@@ -72,7 +79,7 @@ def _parse_range(header: str | None, size: int) -> tuple[int, int, int] | None:
 async def serve_static(request: Request, web_root: Path) -> Response | None:
     if request.method not in ("GET", "HEAD"):
         return None
-    path = _static_path(request.url.path)
+    path = _static_path(_raw_request_path(request))
     if path is None:
         return None
     candidate = web_root / ("index.html" if path == "/" else path.lstrip("/"))
@@ -98,13 +105,14 @@ async def serve_static(request: Request, web_root: Path) -> Response | None:
         fd, size = await asyncio.to_thread(_open_checked)
     except (OSError, PermissionError, ValueError):
         return None
+    assert fd is not None
 
     byte_range = _parse_range(request.headers.get("range"), size)
     if byte_range is None:
         await asyncio.to_thread(os.close, fd)
-        return Response(
+        return JSONResponse(
+            {"code": "invalid-range", "message": "requested range is not satisfiable", "retryable": False},
             status_code=416,
-            headers={"Content-Range": f"bytes */{size}", "Content-Length": "0"},
         )
     start, end, status = byte_range
     length = 0 if size == 0 else end - start + 1

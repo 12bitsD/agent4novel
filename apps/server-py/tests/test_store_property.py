@@ -1,11 +1,15 @@
 from __future__ import annotations
 
+from typing import Any
+
 from hypothesis import HealthCheck, settings, strategies as st
-from hypothesis.stateful import RuleBasedStateMachine, invariant, rule
+from hypothesis.stateful import RuleBasedStateMachine, invariant, precondition, rule
 
 from agent4novel_server.errors import KnownError, StoreContractError
 from agent4novel_server.store import SqliteStore
-from formal.model_check import ReferenceModel
+from formal.model_check import CONSUMES, ReferenceModel
+
+REQ_UUID = "11111111-1111-4111-8111-111111111111"
 
 
 def _bootstrap_prose_pending(store: SqliteStore, work_id: str) -> None:
@@ -49,7 +53,7 @@ def _bootstrap_prose_pending(store: SqliteStore, work_id: str) -> None:
     store.append_artifact(work_id, "prose", {"text": "初稿正文"}, chapter=1)
 
 
-@settings(max_examples=30, stateful_step_count=15, suppress_health_check=[HealthCheck.too_slow], deadline=None)
+@settings(max_examples=35, stateful_step_count=20, suppress_health_check=[HealthCheck.too_slow], deadline=None)
 class StoreDifferentialMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
@@ -58,65 +62,159 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
         self.work_id = self.store.create_work({"seed": "属性测试作品"})["id"]
         _bootstrap_prose_pending(self.store, self.work_id)
         self.state = dict(self.model.frontier_states())["prose-pending"]
+        self.captured: list[dict[str, Any]] | None = None
 
     def teardown(self) -> None:
         self.store.close()
+
+    def _head(self, kind: str) -> dict[str, Any] | None:
+        work = self.store.get_work(self.work_id)
+        assert work is not None
+        return next((a for a in work["artifacts"] if a["kind"] == kind), None)
 
     def _heads(self) -> dict[str, list[object]]:
         work = self.store.get_work(self.work_id)
         assert work is not None
         return {art["kind"]: [art["version"], art["humanStatus"]] for art in work["artifacts"]}
 
-    def _apply_both(self, command: tuple) -> None:
+    def _apply_both(self, command: tuple, run_store: Any) -> None:
         expected_state, expected_outcome = self.model.step(self.state, command)
-        op = command[0]
-        actual_outcome = "ok"
         try:
-            if op == "finalize":
-                _, kind, _req_id, version, non_empty = command
-                target = next((a for a in self.store.get_work(self.work_id)["artifacts"] if a["kind"] == kind), None)
-                real_id = target["id"] if target else "missing"
-                content = dict(target["content"]) if target else {}
-                if kind == "prose":
-                    content = {"text": "定稿正文" if non_empty else "  "}
-                self.store.finalize_artifact(
-                    work_id=self.work_id, kind=kind, chapter=1 if kind in ("beat", "prose") else None,
-                    expected_artifact_id=real_id if _req_id == "*" else _req_id, expected_head_version=version, content=content,
-                )
-            elif op == "save_prose":
-                _, _req_id, version, expected_status, non_empty = command
-                target = next((a for a in self.store.get_work(self.work_id)["artifacts"] if a["kind"] == "prose"), None)
-                self.store.save_artifact(
-                    work_id=self.work_id, kind="prose", chapter=1,
-                    expected_artifact_id=(target["id"] if target else "missing") if _req_id == "*" else _req_id,
-                    expected_head_version=version, expected_human_status=expected_status,
-                    content={"text": "编辑正文" if non_empty else ""},
-                )
-            elif op == "generic_set_status":
-                self.store.set_status(self.work_id, command[1], "approved", chapter=1 if command[1] in ("beat", "prose") else None)
-            else:
-                raise AssertionError(f"unknown op {op}")
+            run_store()
+            actual_outcome = "ok"
         except KnownError as err:
             actual_outcome = err.code
-        except StoreContractError:
-            actual_outcome = "invalid-content"
+        except StoreContractError as err:
+            actual_outcome = "store-corrupted" if err.code == "invalid-stored-data" else "invalid-content"
 
         assert actual_outcome == expected_outcome, f"{command}: {actual_outcome} != {expected_outcome}"
         if actual_outcome == "ok":
             self.state = expected_state
         assert self._heads() == {kind: [head[1], head[2]] for kind, head in self.state.heads}
 
+    def _preconditions_for(self, refs: tuple[tuple[str, str, int], ...]) -> list[dict[str, Any]]:
+        out = []
+        for kind, artifact_id, version in refs:
+            head = self._head(kind)
+            out.append({
+                "kind": kind,
+                **({"chapter": 1} if kind in ("beat", "prose") else {}),
+                "head": {"artifactId": artifact_id, "version": version, "humanStatus": head["humanStatus"] if head else "approved"},
+            })
+        return out
+
     @rule(kind=st.sampled_from(["setting", "beat", "prose"]), req_id=st.sampled_from(["*", "wrong-id"]), version=st.integers(min_value=1, max_value=3), non_empty=st.booleans())
     def finalize(self, kind: str, req_id: str, version: int, non_empty: bool) -> None:
-        self._apply_both(("finalize", kind, req_id, version, non_empty))
+        def run() -> None:
+            target = self._head(kind)
+            real_id = (target["id"] if target else "missing") if req_id == "*" else req_id
+            content = dict(target["content"]) if target else {}
+            if kind == "prose":
+                content = {"text": "定稿正文" if non_empty else "  "}
+            self.store.finalize_artifact(
+                work_id=self.work_id, kind=kind, chapter=1 if kind in ("beat", "prose") else None,
+                expected_artifact_id=real_id, expected_head_version=version, content=content,
+            )
+
+        self._apply_both(("finalize", kind, req_id, version, non_empty), run)
 
     @rule(req_id=st.sampled_from(["*", "wrong-id"]), version=st.integers(min_value=1, max_value=3), expected_status=st.sampled_from(["pending", "approved"]), non_empty=st.booleans())
     def save_prose(self, req_id: str, version: int, expected_status: str, non_empty: bool) -> None:
-        self._apply_both(("save_prose", req_id, version, expected_status, non_empty))
+        def run() -> None:
+            target = self._head("prose")
+            self.store.save_artifact(
+                work_id=self.work_id, kind="prose", chapter=1,
+                expected_artifact_id=(target["id"] if target else "missing") if req_id == "*" else req_id,
+                expected_head_version=version, expected_human_status=expected_status,
+                content={"text": "编辑正文" if non_empty else ""},
+            )
+
+        self._apply_both(("save_prose", req_id, version, expected_status, non_empty), run)
 
     @rule(kind=st.sampled_from(["setting", "beat", "prose"]))
     def generic_approve(self, kind: str) -> None:
-        self._apply_both(("generic_set_status", kind, "approved"))
+        self._apply_both(("generic_set_status", kind, "approved"), lambda: self.store.set_status(self.work_id, kind, "approved", chapter=1 if kind in ("beat", "prose") else None))
+
+    @rule()
+    def begin_generate_prose(self) -> None:
+        def run() -> None:
+            if self.captured is not None:
+                raise KnownError("advance-in-progress", "locked", retryable=True)
+            prose_head = self._head("prose")
+            if prose_head is not None and prose_head["humanStatus"] == "approved":
+                raise KnownError("prose-gate-not-ready", "not ready")
+            refs = []
+            for kind in CONSUMES["prose"]:
+                head = self._head(kind)
+                if head is None or head["humanStatus"] != "approved":
+                    raise KnownError("prose-gate-not-ready", "not ready")
+                refs.append((kind, head["id"], head["version"]))
+            prose = self._head("prose")
+            if prose is not None:
+                refs.append(("prose", prose["id"], prose["version"]))
+            self.captured = refs
+
+        self._apply_both(("begin_generate", "prose"), run)
+
+    @rule()
+    def commit_generate_prose(self) -> None:
+        def run() -> None:
+            if self.captured is None:
+                raise KnownError("no-generation-in-progress", "none", retryable=False)
+            captured, self.captured = self.captured, None
+            prose = self._head("prose")
+            status = prose["humanStatus"] if prose else "pending"
+            self.store.append_artifact(
+                self.work_id, "prose", {"text": "模型重写正文"}, chapter=1, human_status=status,
+                preconditions=self._preconditions_for(tuple(captured)),
+            )
+
+        self._apply_both(("commit_generate", "prose"), run)
+
+    @rule()
+    def abort_generate(self) -> None:
+        def run() -> None:
+            if self.captured is None:
+                raise KnownError("no-generation-in-progress", "none", retryable=False)
+            self.captured = None
+
+        self._apply_both(("abort_generate",), run)
+
+    @precondition(lambda self: self.captured is None)
+    @rule(text=st.sampled_from(["新设定：雨夜旧桥", "冲突设定文本"]), base_version=st.sampled_from(["*", 1, 2, 3]))
+    def propose_extension(self, text: str, base_version: Any) -> None:
+        def run() -> None:
+            setting = self._head("setting")
+            version = (setting["version"] if setting else 1) if base_version == "*" else base_version
+            self.store.propose_setting_extension(self.work_id, {
+                "requestId": REQ_UUID,
+                "expectedBase": {"artifactId": setting["id"] if setting else "missing", "version": version},
+                "extension": {"title": "补充设定", "items": [{"title": "旧桥规则", "content": text}]},
+            })
+
+        self._apply_both(("propose_extension", "req-1", text, base_version), run)
+
+    @precondition(lambda self: self.captured is None)
+    @rule()
+    def approve_extension(self) -> None:
+        def run() -> None:
+            record = self.store._extension_record(self.work_id, REQ_UUID)
+            if record is None:
+                raise KnownError("setting-extension-not-found", "missing")
+            self.store.approve_setting_extension(self.work_id, {"requestId": REQ_UUID, "expectedBase": record["expectedBase"]})
+
+        self._apply_both(("approve_extension", "req-1"), run)
+
+    @precondition(lambda self: self.captured is None)
+    @rule()
+    def cancel_extension(self) -> None:
+        def run() -> None:
+            record = self.store._extension_record(self.work_id, REQ_UUID)
+            if record is None:
+                raise KnownError("setting-extension-not-found", "missing")
+            self.store.cancel_setting_extension(self.work_id, {"requestId": REQ_UUID, "expectedBase": record["expectedBase"]})
+
+        self._apply_both(("cancel_extension", "req-1"), run)
 
     @invariant()
     def versions_are_monotonic_and_history_immutable(self) -> None:

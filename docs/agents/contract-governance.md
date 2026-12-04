@@ -2,6 +2,8 @@
 
 契约的执行定义归代码，领域含义归领域文档，每票的设计理由归 Wiki。此归属在 #13 设计访谈中于 2026-09-05 确认；#13 先落实自身契约，跨模块收敛另开治理票。
 
+> **2026-12-04 更新（[Wiki 076](../wiki/076-python-backend-migration.md) / [ADR-0004](../adr/0004-python-fastapi-backend.md)）**：TS 后端 `apps/server` 已移除，生产后端为 `apps/server-py`（Python FastAPI）。当前单一契约链为：`packages/contracts/src/*.ts`（Zod 定义，含 `.trim()` / `superRefine`）→ `packages/contracts/src/openapi.ts` 确定性导出 `packages/contracts/openapi.json`（129 schema / 33 操作，标注 `x-trim` / `x-non-blank`）→ ① Python `contracts.py` 编译热路径谓词 + 扩展 `jsonschema` + `_semantic_issues` 跨字段校验；② `scripts/generate-ts-types.mjs` 生成 `RpcRouteTree` 供 Web `rpc-client.ts` 使用（原 #15 Hono RPC 路线由 OpenAPI 类型传输取代）。下文原指向 `apps/server/src/**` 的路径为 #19 历史落点；对应现行实现见下表映射。
+
 ## 权威来源
 
 沿用现有 [Wiki 信息边界](../wiki/README.md#信息边界)，不把所有内容复制进 Wiki。
@@ -12,7 +14,8 @@
 | 数据模型、内容形态、不变量及持久化语义 | [docs/schema.md](../schema.md) | Wiki 解释为何变化，代码实现它 |
 | 对外内容、请求、响应、错误契约 | `packages/contracts` | Zod 定义派生类型；消费者复用 |
 | 无服务端 ID 的内容变体 | `packages/contracts` 的共享内容 schema 派生 | 例如 SettingDraft，避免生成／请求／存储规则漂移 |
-| Step 私有输入与 I/O 包装 | 服务端各 `*-io.ts` | 复用共享内容变体，私有调度字段不提升为公共协议 |
+| Step 私有输入与 I/O 包装 | `apps/server-py/src/agent4novel_server/steps.py`（原 `*-io.ts`） | 复用共享内容变体与派生的无 ID LLM schema，私有调度字段不提升为公共协议 |
+| 跨语言 HTTP / 存储 JSON Schema | `packages/contracts/openapi.json`（由 `pnpm openapi` 从 Zod 确定性导出） | Python 编译校验与 TS 类型生成的唯一来源；漂移由 `openapi-contract.test.ts` 拦截 |
 | 每票范围和验收标准 | GitHub issue | Wiki 链接票面，记录实现方案 |
 | 每票设计理由、落点与演进 | `docs/wiki/NNN-*.md` | 代码和测试负责当前可执行事实 |
 | 难以逆转的跨票架构决定 | `docs/adr/` | Wiki 引用，不另写一套决定 |
@@ -27,7 +30,15 @@
 
 ## 现行契约清单
 
-以下清单覆盖 #19 的六类产物、全部作品 REST 接口和 CLI 独立节点协议。它描述定义与运行时责任；本次测试结果和完成状态见 [Wiki 019](../wiki/019-contract-governance.md)。表中的 contracts 路径均相对于 [`packages/contracts/src`](../../packages/contracts/src/)，服务端私有定义相对于 [`apps/server/src`](../../apps/server/src/)。
+以下清单覆盖 #19 的六类产物、全部作品 REST 接口和 CLI 独立节点协议。它描述定义与运行时责任；#19 完成状态见 [Wiki 019](../wiki/019-contract-governance.md)，Python 迁移后完成状态见 [Wiki 076](../wiki/076-python-backend-migration.md)。表中的 contracts 路径均相对于 [`packages/contracts/src`](../../packages/contracts/src/)；原服务端私有定义目录 `apps/server/src` 与现行 Python 目录 `apps/server-py/src/agent4novel_server` 的对应关系为：
+
+| #19 历史 TS 落点（已删除） | 现行 Python 落点 |
+|---|---|
+| `app.ts`、`routes/works.ts`、`routes/author-config.ts`、`routes/bad-examples.ts`、`routes/setting-extensions.ts`、`contract-response.ts` | `app.py`（33 路由 + `validate_outbound_contract` 出口中间件）、`author_config.py`、`setting_extension.py` |
+| `pipeline/pipeline.ts`、`beat-command.ts`、`command-observation.ts` | `pipeline.py`（`Pipeline`、`_observe`、`CommandError`、读模型） |
+| `store/sqlite-store.ts`、`store/validation.ts`、`store/invariants.ts`、`store/sqlite-schema.ts` | `store.py`（`SqliteStore`，线程安全单实现）、`contracts.py`（`validate_artifact` / `validate_store_value` / `assert_bucket_address`）、`sqlite_schema.py` |
+| `steps/llm.ts`、`steps/llm-call.ts`、`steps/*-io.ts`、`steps/fake-step.ts` | `llm.py`（`ModelRuntime`：httpx 连接池、SSE/JSON、总墙钟超时、零重试）、`steps.py`（`real_steps` / `fake_steps` / ID 注入） |
+| `step-lab-main.ts`、`steps/isolated-runner.ts` | `runner.py`（stdio worker 与四文件私有录制 `StepRecorder`） |
 
 ### 内容、身份与快照
 
@@ -48,7 +59,7 @@
 
 ### 公开 REST 请求与响应
 
-除 `/api/config` 由 [`app.ts`](../../apps/server/src/app.ts) 提供，以下路由均由 [`routes/works.ts`](../../apps/server/src/routes/works.ts) 提供。请求在路由解析；服务端成功响应在 `contractJson` 或已有专用命令响应入口验证；Web/CLI 再验证实际收到的响应，并在需要时核对 workId、目标 kind、版本或冻结请求。
+全部 33 条路由（含 `/api/config`）现由 [`apps/server-py/src/agent4novel_server/app.py`](../../apps/server-py/src/agent4novel_server/app.py) 提供（取代原 `app.ts` 与 `routes/works.ts`）。请求在路由解析；服务端成功响应由 `validate_outbound_contract` 中间件按 `openapi.json` 中对应状态码的 schema 验证，≥400 响应统一按 `httpErrorSchema` 验证，不合规一律转为安全 500；Web/CLI 再验证实际收到的响应，并在需要时核对 workId、目标 kind、版本或冻结请求。
 
 | 接口（省略 `/api/works/:id` 前缀） | 请求定义 | 成功响应定义 | 消费者 |
 |---|---|---|---|
@@ -86,7 +97,7 @@
 
 ### 本地实验协议与私有 Step
 
-`step-experiment.ts` 定义 CLI ↔ worker 的 request/response，由 [`local-step.ts`](../../apps/cli/src/local-step.ts)、[`step-lab-main.ts`](../../apps/server/src/step-lab-main.ts) 和 [`isolated-runner.ts`](../../apps/server/src/steps/isolated-runner.ts) 消费。请求先校验有界公开包装，节点专属 upstream 再交给私有 Step；独立执行不证明素材来自作品当前已通过版本。成功响应依 stepId 使用共享注册表验证完整生成内容（包括 Prose 非空），worker 写 stdout 前与 CLI 收到 stdout 后均解析同一响应 schema；失败响应不带 content。
+`step-experiment.ts` 定义 CLI ↔ worker 的 request/response，现由 [`local-step.ts`](../../apps/cli/src/local-step.ts) 与 Python [`runner.py`](../../apps/server-py/src/agent4novel_server/runner.py)（取代原 `step-lab-main.ts` 和 `isolated-runner.ts`）消费。请求先校验有界公开包装，节点专属 upstream 再交给私有 Step；独立执行不证明素材来自作品当前已通过版本。成功响应依 stepId 使用共享注册表验证完整生成内容（包括 Prose 非空），worker 写 stdout 前与 CLI 收到 stdout 后均解析同一响应 schema；失败响应不带 content。
 
 | 私有 owner | 输入与模型输出的共享来源 | 最终验证 |
 |---|---|---|
@@ -103,11 +114,11 @@
 
 ## 存储与响应的验证责任
 
-- [`store/validation.ts`](../../apps/server/src/store/validation.ts) 以共享 schema 检查输入与存储快照，抛出固定消息的 `StoreContractError`，区分 `invalid-store-input` / `invalid-stored-data`，不携带原始内容。
-- `createWork` 校验公开创建输入与候选 Work；`appendArtifact`、`saveArtifact`、`finalizeArtifact`、`setStatus` 在修改内部状态前校验完整候选 Artifact。现有版本／上游条件比较保留；内容校验失败不追加版本、不通过、不部分写入。
-- SQLite 与内存适配器复用上述内容校验；SQL 额外保证物理身份、版本唯一、kind/chapter、JSON 与外键约束。写入的目标和上游条件在同一短事务内比较，不能用路由中的预检替代。
-- `getWork` 验证当前 WorkDetail 和所有 head；`listWorks` 从已验证的 getWork 派生摘要；`getArtifactVersion` 验证按精确 ID/version 读取的单个历史版本。当前读取不扫描全部历史版本，不能据此声称全库历史已检查。
-- [`contract-response.ts`](../../apps/server/src/contract-response.ts) 是 HTTP 输出验证与安全失败接缝。输出验证失败不能证明此前写入未发生；返回通用安全失败，不泄漏非法内容。写请求的消费者遇到无效成功包仍须保留回读语义，不自动重放。
+- [`contracts.py`](../../apps/server-py/src/agent4novel_server/contracts.py)（取代原 `store/validation.ts`）以 `openapi.json` 编译谓词与跨字段 `_semantic_issues` 检查输入与存储快照，抛出固定消息的 `StoreContractError`，区分 `invalid-store-input` / `invalid-stored-data`，不携带原始内容。
+- `create_work` 校验公开创建输入与候选 Work；`append_artifact`、`save_artifact`、`finalize_artifact`、`set_status` 在修改内部状态前校验完整候选 Artifact。现有版本／上游条件比较保留；内容校验失败不追加版本、不通过、不部分写入。
+- 原 `InMemoryStore` 已删除，`SqliteStore(":memory:")` 与文件库复用同一实现与内容校验；SQL 额外保证物理身份、版本唯一、kind/chapter、JSON 与外键约束。写入的目标和上游条件在同一短事务内比较，不能用路由中的预检替代。
+- `get_work` 验证当前 WorkDetail 和所有 head；`list_works` 以常数 SQL 投影 + 单遍 head 校验派生摘要（不再逐作品调用 `get_work`）；`get_artifact_version` 验证按精确 ID/version 读取的单个历史版本。当前读取不扫描全部历史版本，不能据此声称全库历史已检查。
+- [`app.py`](../../apps/server-py/src/agent4novel_server/app.py) 的 `validate_outbound_contract`（取代原 `contract-response.ts`）是 HTTP 输出验证与安全失败接缝。输出验证失败不能证明此前写入未发生；返回通用安全失败，不泄漏非法内容。写请求的消费者遇到无效成功包仍须保留回读语义，不自动重放。
 - Web/CLI 的成功包解析不能只检 shape：涉及既有作品／产物时还需核对目标关联；Setting/Beat/Prose 的提交结果继续使用共享匹配／恢复逻辑。读取非法数据不应作为正常工作区展示。
 - 畸形 4xx 不能仅凭 HTTP 状态被认定为确定拒绝；错误包无法解析时，写请求仍标为 unknown。合法命令错误中的 `writeOutcome: unknown` 也优先于 4xx 状态；保留冻结请求与既有回读路径，不换基线、不自动重试。
 
@@ -115,7 +126,7 @@
 
 本次移出路由的创建、创意稿保存/选择、大纲保存、通用通过请求归 `work-requests.ts`；WorkSummary 与 AppConfig 的消费者类型从 schema 派生。WorkView 不再为六 kind 分别追加平行内容检查，而是复用统一 Artifact 校验；低层 envelope 与内容注册表分开消除循环依赖。
 
-三类 creative hint、Beat/Prose 命令族、各私有 Step 包装和三种人工编辑完整度继续分开：相似字段不表示相同业务。客户端本地编辑状态、HTTP transport、CLI flags、provider 原始响应都不是新的公开领域 schema。#15 Hono RPC 迁移仍未实施；#9 SQL 表/迁移由 Wiki 009 和 schema 拥有，#7 作者配置、#28 工具执行、#29 作品 Wiki 和未对齐的 materials 生命周期也不由契约治理预定义。
+三类 creative hint、Beat/Prose 命令族、各私有 Step 包装和三种人工编辑完整度继续分开：相似字段不表示相同业务。客户端本地编辑状态、HTTP transport、CLI flags、provider 原始响应都不是新的公开领域 schema。原 #15 Hono RPC 技术整理已由 Wiki 076 的 OpenAPI 生成 `RpcRouteTree` 取代（Web 不再依赖 `hono` 或服务端 TS 类型）；`packages/contracts/src/*.ts` 的 Zod 定义继续作为 Web/CLI 本地表单校验与 `openapi.json` 导出的单一源头，不在 Python 手写第二套 129 schema。#9 SQL 表/迁移由 Wiki 009 和 schema 拥有，#7 作者配置、#28 工具执行、#29 作品 Wiki 和未对齐的 materials 生命周期也不由契约治理预定义。
 
 ## 向 #9 交接
 

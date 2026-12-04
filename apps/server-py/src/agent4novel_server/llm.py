@@ -37,6 +37,26 @@ def _hash12(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
+FENCE_RE = re.compile(r"^```(?:json|JSON)?[ \t]*\r?\n([\s\S]*?)\r?\n?```$")
+
+
+def _strip_code_fence(text: str) -> str:
+    stripped = text.strip()
+    match = FENCE_RE.match(stripped)
+    return match.group(1).strip() if match else stripped
+
+
+async def _read_bounded(response: httpx.Response, limit: int = 8192) -> bytes:
+    chunks: list[bytes] = []
+    total = 0
+    async for chunk in response.aiter_bytes():
+        chunks.append(chunk)
+        total += len(chunk)
+        if total >= limit:
+            break
+    return b"".join(chunks)[:limit]
+
+
 def _trim(env: dict[str, str], name: str) -> str | None:
     value = (env.get(name) or "").strip()
     return value or None
@@ -194,55 +214,56 @@ class ModelRuntime:
             if provider == "longcat" and "thinking" in settings:
                 payload["thinking"] = {"type": settings["thinking"]}
 
-            async with self._client.stream(
-                "POST", url, json=payload, headers={"Authorization": f"Bearer {api_key}"}
-            ) as response:
-                if response.status_code >= 400:
-                    await response.aread()
-                    error_code = None
-                    try:
-                        error_code = response.json().get("error", {}).get("code")
-                    except Exception:
-                        pass
-                    if error_code in ("context_length_exceeded", "max_context_length"):
-                        raise _ClassifiedLlmError("context-limit")
-                    raise _ClassifiedLlmError("network")
-                content_type = response.headers.get("content-type", "")
-                if "text/event-stream" in content_type:
-                    chunks: list[str] = []
-                    async for line in response.aiter_lines():
-                        if not line.startswith("data:"):
-                            continue
-                        data = line[5:].strip()
-                        if not data or data == "[DONE]":
-                            continue
-                        event = json.loads(data)
-                        if event.get("usage"):
-                            usage = event["usage"]
-                        choices = event.get("choices") or []
-                        if choices:
-                            delta = (choices[0].get("delta") or {}).get("content")
-                            if delta:
-                                chunks.append(delta)
-                                if on_delta is not None:
-                                    await on_delta(delta)
-                            if choices[0].get("finish_reason"):
-                                finish_reason = choices[0]["finish_reason"]
-                    raw_text = "".join(chunks)
-                else:
-                    body = await response.aread()
-                    parsed_body = json.loads(body)
-                    choice = (parsed_body.get("choices") or [{}])[0]
-                    raw_text = (choice.get("message") or {}).get("content") or ""
-                    finish_reason = choice.get("finish_reason") or "unknown"
-                    usage = parsed_body.get("usage") or {}
+            async with asyncio.timeout(self.request_timeout_ms / 1000):
+                async with self._client.stream(
+                    "POST", url, json=payload, headers={"Authorization": f"Bearer {api_key}"}
+                ) as response:
+                    if response.status_code >= 400:
+                        error_body = await _read_bounded(response)
+                        error_code = None
+                        try:
+                            error_code = json.loads(error_body).get("error", {}).get("code")
+                        except Exception:
+                            pass
+                        if error_code in ("context_length_exceeded", "max_context_length"):
+                            raise _ClassifiedLlmError("context-limit")
+                        raise _ClassifiedLlmError("network")
+                    content_type = response.headers.get("content-type", "")
+                    if "text/event-stream" in content_type:
+                        chunks: list[str] = []
+                        async for line in response.aiter_lines():
+                            if not line.startswith("data:"):
+                                continue
+                            data = line[5:].strip()
+                            if not data or data == "[DONE]":
+                                continue
+                            event = json.loads(data)
+                            if event.get("usage"):
+                                usage = event["usage"]
+                            choices = event.get("choices") or []
+                            if choices:
+                                delta = (choices[0].get("delta") or {}).get("content")
+                                if delta:
+                                    chunks.append(delta)
+                                    if on_delta is not None:
+                                        await on_delta(delta)
+                                if choices[0].get("finish_reason"):
+                                    finish_reason = choices[0]["finish_reason"]
+                        raw_text = "".join(chunks)
+                    else:
+                        body = await response.aread()
+                        parsed_body = json.loads(body)
+                        choice = (parsed_body.get("choices") or [{}])[0]
+                        raw_text = (choice.get("message") or {}).get("content") or ""
+                        finish_reason = choice.get("finish_reason") or "unknown"
+                        usage = parsed_body.get("usage") or {}
 
-            if finish_reason == "length":
-                raise _ClassifiedLlmError("output-truncated")
-            parsed = json.loads(raw_text)
-            issues = check_contract(schema_name, parsed)
-            if issues:
-                raise _ClassifiedLlmError("output-schema")
+                if finish_reason == "length":
+                    raise _ClassifiedLlmError("output-truncated")
+                parsed = json.loads(_strip_code_fence(raw_text))
+                issues = check_contract(schema_name, parsed)
+                if issues:
+                    raise _ClassifiedLlmError("output-schema")
             if finish_reason not in SAFE_FINISH_REASONS:
                 finish_reason = "unknown"
             telemetry = {
@@ -256,6 +277,8 @@ class ModelRuntime:
             record_telemetry(work_id, telemetry)
             safe_log({"event": "llm.call", **telemetry})
             return parsed
+        except asyncio.CancelledError:
+            raise
         except Exception as err:
             if isinstance(err, KnownError) and err.code == "config-invalid":
                 raise
@@ -281,7 +304,7 @@ class ModelRuntime:
     def _classify(err: BaseException) -> str:
         if isinstance(err, _ClassifiedLlmError):
             return err.category
-        if isinstance(err, (httpx.TimeoutException, TimeoutError, asyncio.CancelledError)):
+        if isinstance(err, (httpx.TimeoutException, TimeoutError)):
             return "timeout"
         if isinstance(err, KnownError) and not err.retryable:
             return "configuration"
