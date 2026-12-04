@@ -11,6 +11,7 @@ from typing import Any
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
+from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from .author_config import AuthorConfigService
 from .contracts import (
@@ -106,6 +107,10 @@ def _coerce_positive_safe_int(raw: str) -> int | None:
     return value if 1 <= value <= MAX_SAFE_INTEGER else None
 
 
+def _normalize_template(path: str) -> str:
+    return re.sub(r"\{[^}]+\}", "{}", path)
+
+
 def _route_response_schemas() -> dict[tuple[str, str], dict[int, str]]:
     table: dict[tuple[str, str], dict[int, str]] = {}
     for path, methods in openapi_document()["paths"].items():
@@ -115,7 +120,7 @@ def _route_response_schemas() -> dict[tuple[str, str], dict[int, str]]:
                 schema = ((spec.get("content") or {}).get("application/json") or {}).get("schema") or {}
                 if "$ref" in schema and 200 <= int(status) < 300:
                     statuses[int(status)] = schema["$ref"].rsplit("/", 1)[-1]
-            table[(method.upper(), path)] = statuses
+            table[(method.upper(), _normalize_template(path))] = statuses
     return table
 
 
@@ -202,37 +207,48 @@ def create_app(
     @app.middleware("http")
     async def validate_outbound_contract(request: Request, call_next: Any) -> Response:
         response = await call_next(request)
-        if not request.url.path.startswith("/api/") or not hasattr(response, "body"):
+        if not request.url.path.startswith("/api/"):
             return response
-        route = request.scope.get("route")
-        route_path = getattr(route, "path", None)
-        schemas = response_schemas.get((request.method, route_path)) if route_path else None
-        if schemas is None:
-            return response
+        if hasattr(response, "body"):
+            raw_body = response.body
+        else:
+            chunks = [chunk async for chunk in response.body_iterator]
+            raw_body = b"".join(chunks)
         if "application/json" not in response.headers.get("content-type", ""):
             return _unavailable()
         try:
-            payload = json.loads(response.body)
+            payload = json.loads(raw_body)
         except Exception:
             return _unavailable()
         if response.status_code >= 400:
-            return response if fast_valid("httpErrorSchema", payload) else _unavailable()
-        schema_name = schemas.get(response.status_code)
-        if schema_name is not None and not fast_valid(schema_name, payload):
-            return _unavailable()
-        return response
+            if not fast_valid("httpErrorSchema", payload):
+                return _unavailable()
+        else:
+            route = request.scope.get("route")
+            route_path = getattr(route, "path", None)
+            schemas = response_schemas.get((request.method, _normalize_template(route_path))) if route_path else None
+            if schemas is not None:
+                schema_name = schemas.get(response.status_code)
+                if schema_name is not None and not fast_valid(schema_name, payload):
+                    return _unavailable()
+        headers = {k: v for k, v in response.headers.items() if k.lower() not in ("content-length", "content-type")}
+        return JSONResponse(payload, status_code=response.status_code, headers=headers)
 
-    @app.exception_handler(404)
-    async def not_found_handler(request: Request, _exc: Any) -> Response:
-        if validated_web is not None:
+    @app.exception_handler(StarletteHTTPException)
+    async def http_exception_handler(request: Request, exc: StarletteHTTPException) -> Response:
+        if exc.status_code == 404 and not request.url.path.startswith("/api/") and validated_web is not None:
             static = await serve_static(request, validated_web)
             if static is not None:
                 return static
-        return JSONResponse({"code": "not-found", "message": "route not found", "retryable": False}, status_code=404)
+        if exc.status_code in (404, 405):
+            return JSONResponse({"code": "not-found", "message": "route not found", "retryable": False}, status_code=404)
+        return _unavailable()
 
     @app.exception_handler(KnownError)
     async def known_error_handler(_request: Request, err: KnownError) -> JSONResponse:
-        return JSONResponse(_error_body(err), status_code=GENERIC_STATUSES.get(err.code, 500))
+        if err.code not in GENERIC_STATUSES:
+            return _unavailable()
+        return JSONResponse(_error_body(err), status_code=GENERIC_STATUSES[err.code])
 
     @app.exception_handler(ContractValidationError)
     async def validation_handler(_request: Request, err: ContractValidationError) -> JSONResponse:

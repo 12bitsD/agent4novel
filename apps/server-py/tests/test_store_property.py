@@ -62,7 +62,7 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
         self.work_id = self.store.create_work({"seed": "属性测试作品"})["id"]
         _bootstrap_prose_pending(self.store, self.work_id)
         self.state = dict(self.model.frontier_states())["prose-pending"]
-        self.captured: list[dict[str, Any]] | None = None
+        self.captured: list[tuple[str, str, int, str]] | None = None
         initial_setting = self._head("setting")
         assert initial_setting is not None
         self._initial_setting_id = initial_setting["id"]
@@ -94,16 +94,15 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
         self.state = expected_state
         assert self._heads() == {kind: [head[1], head[2]] for kind, head in self.state.heads}
 
-    def _preconditions_for(self, refs: tuple[tuple[str, str, int], ...]) -> list[dict[str, Any]]:
-        out = []
-        for kind, artifact_id, version in refs:
-            head = self._head(kind)
-            out.append({
+    def _preconditions_for(self, refs: list[tuple[str, str, int, str]]) -> list[dict[str, Any]]:
+        return [
+            {
                 "kind": kind,
                 **({"chapter": 1} if kind in ("beat", "prose") else {}),
-                "head": {"artifactId": artifact_id, "version": version, "humanStatus": head["humanStatus"] if head else "approved"},
-            })
-        return out
+                "head": {"artifactId": artifact_id, "version": version, "humanStatus": status},
+            }
+            for kind, artifact_id, version, status in refs
+        ]
 
     @rule(kind=st.sampled_from(["setting", "beat", "prose"]), req_id=st.sampled_from(["*", "wrong-id"]), version=st.integers(min_value=1, max_value=3), non_empty=st.booleans())
     def finalize(self, kind: str, req_id: str, version: int, non_empty: bool) -> None:
@@ -152,10 +151,9 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
                 head = self._head(kind)
                 if head is None or head["humanStatus"] != "approved":
                     raise KnownError("prose-gate-not-ready", "not ready")
-                refs.append((kind, head["id"], head["version"]))
-            prose = self._head("prose")
-            if prose is not None:
-                refs.append(("prose", prose["id"], prose["version"]))
+                refs.append((kind, head["id"], head["version"], head["humanStatus"]))
+            if prose_head is not None:
+                refs.append(("prose", prose_head["id"], prose_head["version"], prose_head["humanStatus"]))
             self.captured = refs
 
         self._apply_both(("begin_generate", "prose"), run)
@@ -166,11 +164,9 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
             if self.captured is None:
                 raise KnownError("no-generation-in-progress", "none", retryable=False)
             captured, self.captured = self.captured, None
-            prose = self._head("prose")
-            status = prose["humanStatus"] if prose else "pending"
             self.store.append_artifact(
-                self.work_id, "prose", {"text": "模型重写正文"}, chapter=1, human_status=status,
-                preconditions=self._preconditions_for(tuple(captured)),
+                self.work_id, "prose", {"text": "模型重写正文"}, chapter=1, human_status="pending",
+                preconditions=self._preconditions_for(captured),
             )
 
         self._apply_both(("commit_generate", "prose"), run)
@@ -235,6 +231,20 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
 
 
 TestStoreDifferential = StoreDifferentialMachine.TestCase
+
+
+def test_concurrent_finalize_during_prose_generation_returns_version_conflict() -> None:
+    machine = StoreDifferentialMachine()
+    try:
+        machine.begin_generate_prose()
+        machine.finalize(kind="prose", req_id="*", version=1, non_empty=True)
+        expected_state, expected_outcome = machine.model.step(machine.state, ("commit_generate", "prose"))
+        assert expected_outcome == "version-conflict"
+        assert expected_state.lock is None
+        machine.commit_generate_prose()
+        assert machine.captured is None
+    finally:
+        machine.teardown()
 
 
 def test_failed_generation_commit_releases_lock_and_allows_abort() -> None:

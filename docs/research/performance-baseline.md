@@ -11,21 +11,21 @@
 
 | 场景 | TS 生产基线 p50 | Python p50 | 提速倍数（p50） | TS p95 → Python p95 |
 |---|---:|---:|---:|---:|
-| `GET /api/works`（20 作品书架） | 8.360 ms | **1.787 ms** | **4.68x** | 10.454 → 2.233 ms |
-| `POST .../artifacts/prose/save`（CAS 保存） | 3.472 ms | **1.815 ms** | **1.91x** | 4.650 → 2.742 ms |
-| `POST .../artifacts/outline/approve` | 1.929 ms | **1.101 ms** | **1.75x** | 2.408 → 1.567 ms |
-| `PUT .../artifacts/outline`（CAS 保存） | 2.415 ms | **1.469 ms** | **1.64x** | 3.098 → 2.239 ms |
-| `POST .../artifacts/creative/select` | 1.457 ms | **1.081 ms** | **1.35x** | 2.008 → 1.552 ms |
-| `PUT .../artifacts/creative`（CAS 保存） | 1.762 ms | **1.397 ms** | **1.26x** | 2.397 → 1.912 ms |
-| `GET /api/works/:id` | 0.822 ms | **0.655 ms** | **1.25x** | 1.192 → 0.982 ms |
-| `POST .../advance`（caption→creative） | 1.689 ms | **1.521 ms** | **1.11x** | 2.671 → 2.290 ms |
-| `run-step` worker 冷启动（进程启动至响应） | 132.900 ms | **116.558 ms** | **1.14x** | 172.551 → 121.124 ms |
-| `a4n --help` CLI 冷启动 | 82.973 ms | **76.515 ms** | **1.08x** | 142.310 → 104.560 ms |
-| `GET /api/health`（无 DB 空路由） | 0.160 ms | 0.309 ms | 0.52x（略慢） | 0.222 → 0.372 ms |
-| `GET /`（静态 `index.html`） | 0.335 ms | 0.696 ms | 0.48x（略慢） | 0.462 → 0.807 ms |
+| `GET /api/works`（20 作品书架） | 8.360 ms | **1.884 ms** | **4.44x** | 10.454 → 2.581 ms |
+| `POST .../artifacts/outline/approve` | 1.929 ms | **1.057 ms** | **1.83x** | 2.408 → 1.702 ms |
+| `PUT .../artifacts/outline`（CAS 保存） | 2.415 ms | **1.474 ms** | **1.64x** | 3.098 → 2.116 ms |
+| `POST .../artifacts/prose/save`（CAS 保存） | 3.472 ms | **2.219 ms** | **1.56x** | 4.650 → 2.902 ms |
+| `POST .../artifacts/creative/select` | 1.457 ms | **1.094 ms** | **1.33x** | 2.008 → 1.821 ms |
+| `PUT .../artifacts/creative`（CAS 保存） | 1.762 ms | **1.452 ms** | **1.21x** | 2.397 → 2.015 ms |
+| `GET /api/works/:id` | 0.822 ms | **0.708 ms** | **1.16x** | 1.192 → 1.063 ms |
+| `run-step` worker 冷启动（进程启动至响应） | 132.900 ms | **116.274 ms** | **1.14x** | 172.551 → 120.211 ms |
+| `a4n --help` CLI 冷启动 | 82.973 ms | **76.568 ms** | **1.08x** | 142.310 → 84.451 ms |
+| `POST .../advance`（caption→creative） | 1.689 ms | **1.635 ms** | **1.03x** | 2.671 → 2.533 ms |
+| `GET /api/health`（无 DB 空路由） | 0.160 ms | 0.349 ms | 0.46x（略慢） | 0.222 → 0.446 ms |
+| `GET /`（静态 `index.html`） | 0.335 ms | 0.701 ms | 0.48x（略慢） | 0.462 → 0.810 ms |
 
 补充说明：
-- 在 Task 9 初步迁移（未恢复完整递归 `jsonValueSchema`、无出口中间件、同步调用未卸载线程池）时，`listWorks` p50 曾达 1.099 ms；双轴 review 要求恢复严格损坏行拒绝、出口响应校验并消除事件循环阻塞后，通过将 `jsonValueSchema` 编译为单遍谓词 `_is_json_value`、对象单遍校验与消除生成器分配，最终稳定在 **1.787 ms**。
+- 在 Task 9 初步迁移（未恢复完整递归 `jsonValueSchema`、无出口中间件、同步调用未卸载线程池）时，`listWorks` p50 曾达 1.099 ms；双轴 review 要求恢复严格损坏行拒绝、消除事件循环阻塞并真正启用全部 33 路由的出口响应校验（修复 Starlette `_StreamingResponse` 包装与路径参数名归一化）后，通过将 `jsonValueSchema` 编译为单遍谓词 `_is_json_value`、对象单遍校验与消除生成器分配，最终在完整出口校验开启下稳定在 **1.884 ms**。
 - 空 `health` 与静态首页在 Python 侧略慢，原因是 ASGI 中间件与 `asyncio.to_thread` 打开文件的固定调度成本；在毫秒以下量级不影响创作主链路。
 - 远程 LLM 端到端生成墙钟受上游供应商吐字速度限制，换语言不可能提速 100x；`ModelRuntime` 改用 `httpx` 连接池、SSE 流式传输与总墙钟超时，并复用作者配置快照。
 
@@ -41,15 +41,15 @@
 
 | 口径 | 固定点 `1173a5d`（TS） | Python 评审后候选 | 净变化 |
 |---|---:|---:|---:|
-| 仅后端实现代码（`apps/server-py/src/**/*.py`，不含 Skills 文档、测试；TS 基线含 `apps/server` 下 TS/JS 与构建脚本） | 13,623 行 | **5,808 行** | **-57.4%** |
-| 后端 + 共享契约手写代码（含 197 行 Skills 与 1,981 行 `packages/contracts` 非测试 TS，不含 `openapi.json` 与 `generated/api.ts`） | 15,471 行 | **7,986 行** | **-48.4%** |
+| 仅后端实现代码（`apps/server-py/src/**/*.py`，不含 Skills 文档、测试；TS 基线含 `apps/server` 下 TS/JS 与构建脚本） | 13,623 行 | **5,838 行** | **-57.1%** |
+| 后端 + 共享契约手写代码（含 197 行 Skills 与 1,981 行 `packages/contracts` 非测试 TS，不含 `openapi.json` 与 `generated/api.ts`） | 15,471 行 | **8,016 行** | **-48.2%** |
 | 派生契约产物：`packages/contracts/openapi.json` | 0 行（未独立落盘） | 9,380 行（由 Zod 经 `pnpm openapi` 确定性生成；Task 9 内联版曾为 26,304 行，已通过 `$ref` 去重减少 64.3%） | +9,380 行 |
 | 派生契约产物：`packages/contracts/src/generated/api.ts` | 0 行 | 286 行 | +286 行 |
-| 后端 + 契约（含上述派生产物物理行） | 15,471 行 | 17,652 行 | +14.1% |
-| 后端 + 契约 + 脚本 + CLI（手写，不含派生产物） | 19,794 行 | 13,044 行 | -34.1% |
+| 后端 + 契约（含上述派生产物物理行） | 15,471 行 | 17,682 行 | +14.3% |
+| 后端 + 契约 + 脚本 + CLI（手写，不含派生产物） | 19,794 行 | 13,074 行 | -34.0% |
 
 口径结论：
-1. **后端实现本身净删减 57.4%**，「后端代码减半」成立；**后端 + 契约手写代码净删减 48.4%**（不含 Skills 文档计为 -48.9%），接近但未硬凑 50%。
+1. **后端实现本身净删减 57.1%**，「后端代码减半」成立；**后端 + 契约手写代码净删减 48.2%**（不含 Skills 文档计为 -48.7%），接近但未硬凑 50%。
 2. `packages/contracts/src/*.ts`（1,981 行）未删除的原因：Web 与 CLI 仍为 TypeScript，需要 Zod 做浏览器表单/提交恢复校验，且 Zod 是 `openapi.json` 的单一导出源头；若在 Python 手写第二套 129 schema，反而会制造跨语言漂移。
 3. `openapi.json` 是机器可再生的契约产物（类似锁文件或构建产物，提交入库以使 Python 运行时零 Node 依赖）。若把 2 空格缩进的 JSON 物理行当作代码行计入，总物理行数会增加；本报告明确披露这一事实，不靠压缩 JSON 缩进凑行数指标。
-4. **未删减任何测试或未知写入恢复分支来凑数**：服务端测试从原 TS 单测迁移并扩充为 Python pytest 66 项（含 23 项历史属性与 9 规则状态机差分）、TS `fast-check` 跨语言差分套件、契约/CLI/Web 测试，覆盖度较迁移前提升。
+4. **未删减任何测试或未知写入恢复分支来凑数**：服务端测试从原 TS 单测迁移并扩充为 Python pytest 70 项（含 23 项历史属性与 9 规则状态机差分）、TS `fast-check` 跨语言差分套件、契约/CLI/Web 测试，覆盖度较迁移前提升。

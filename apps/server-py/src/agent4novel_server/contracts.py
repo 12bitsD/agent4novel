@@ -508,6 +508,7 @@ RULED_SCHEMAS = frozenset({
     "beatRegenerateRequestSchema",
     "proseRegenerateRequestSchema",
     "proseSaveRequestSchema",
+    "proseArtifactSchema",
     "settingExtensionImpactSchema",
     "settingExtensionProposalRecordSchema",
     "beatCommandObservationSchema",
@@ -617,15 +618,24 @@ def validation_issues(schema_name: str, value: Any) -> list[dict[str, Any]]:
     if validator is None:
         raise KeyError(f"unknown contract schema: {schema_name}")
     issues = []
+
+    def _error_path(err: Any) -> list[Any]:
+        path = list(err.absolute_path)
+        if err.validator == "required":
+            match = re.match(r"^'([^']+)' is a required property$", err.message)
+            if match:
+                path.append(match.group(1))
+        return path
+
     for error in validator.iter_errors(value):
         if error.validator in ("anyOf", "oneOf") and error.context:
             for sub in error.context:
                 if sub.validator not in ("anyOf", "oneOf"):
-                    issues.append({"path": list(sub.absolute_path), "code": VALIDATOR_CODE_MAP.get(sub.validator, "custom"), "message": "invalid field"})
+                    issues.append({"path": _error_path(sub), "code": VALIDATOR_CODE_MAP.get(sub.validator, "custom"), "message": "invalid field"})
             continue
         issues.append(
             {
-                "path": list(error.absolute_path),
+                "path": _error_path(error),
                 "code": VALIDATOR_CODE_MAP.get(error.validator, "custom"),
                 "message": "invalid field",
             }
@@ -857,6 +867,10 @@ def _semantic_issues(schema_name: str, value: Any) -> list[dict[str, Any]]:
 
     elif schema_name == "proseSaveRequestSchema" and isinstance(value.get("content"), dict):
         if value.get("expectedHumanStatus") == "approved" and not str(value["content"].get("text") or "").strip():
+            issues.append(_issue(["content", "text"]))
+
+    elif schema_name == "proseArtifactSchema" and isinstance(value.get("content"), dict):
+        if value.get("humanStatus") == "approved" and not str(value["content"].get("text") or "").strip():
             issues.append(_issue(["content", "text"]))
 
     elif schema_name == "settingExtensionImpactSchema":
