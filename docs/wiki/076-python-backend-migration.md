@@ -56,7 +56,37 @@ last_context_reviewed: "2026-12-04"
 
 ### 完成审核证据
 
-待修复后候选 T0'' 冻结与 Standards/Spec 轴复审通过后按清单 C6.3 填写。
+- **清单与候选**：
+  - 清单 blob：`42116082e8ca2804d826cc00f6578270077f60eb`（`docs/agents/ticket-completion-checklist.md`）。
+  - 固定点 SHA：`1173a5d52519e6b774dc3f6e566ba4be489736b4`；交付分支：`feat/python-backend-governance`（仅本地）。
+  - 候选演进：初次冻结 T0 `3705b5e533c75f94b4c0c8a5638a4ffc9e6e6b02`（`e4f4877`，双轴初审 `No`）→ 修复 `9a43eeb`（T0' `ded2f2e0`，C6.4 预审抓出状态机夹具失步与漏做轴复审，判 `FAIL`）→ 修复 `cefde96`（T0'' `3bada894`，Standards 复审 `Yes`，Spec 复审抓出出口中间件路径失配判 `No`）→ 修复 `e582ee0` 并完成两轴终审 `Yes`。
+  - **最终受审候选 T0_final**：`58f141998f18b73403c17dd3de5dcab2462eb3c3`（HEAD `e582ee0ca763924e947af1cfa823138967321039`；精确暂存、`git diff --cached --check` 与 `git diff --check 1173a5d 58f14199` 均 clean，工作区无未暂存/未跟踪余项）。
+  - pre-attestation tree（T1）：`0388acdda1add33620cc81cc5b739b9f03d7a59b`（仅暂存本页证据字段后由 `git write-tree` 生成）；最终 tree（T2）不在本页记录。
+- **逐项判定**：
+  - **C1 = PASS**（C1.1/C1.8 为 `N/A`）：C1.2 本地工作分支，未授权 push/PR/merge；C1.3 Plan mode 选定方案 B；C1.4 读取相关 Wiki/CONTEXT/schema/ADR；C1.5 已批准计划与 10 切片；C1.6 固定点与起点记录于 `.ryugi/sdd/superman-gamora-longshot/progress.md`；C1.7 范围/非目标见本页。`N/A（C1.1、C1.8）`：默认仅本地交付，未建/改远端 issue 与 Project；风险为远端暂无票面，落地时由用户决定。
+  - **C2 = PASS**：C2.1/C2.2 全部切片与评审修复均先 RED 后 GREEN；C2.3 覆盖成功、边界、错误优先级、CAS/并发、损坏行、出口 fail-closed 与跨语言契约；C2.4 复用 `SqliteStore` 单实现、`_observe` 与 OpenAPI 编译校验单一接缝；C2.5 AC 全部反查；C2.6 `N/A（有行为变化，已走 RED/GREEN）`。
+  - **C3 = PASS**：C3.1 `pnpm test`（pytest 70 + formal 11 + contracts 151 + cli 254 + web 256）、`pnpm typecheck`（mypy + tsc）、`pnpm build`；C3.2 `pnpm lint`（ruff + eslint）、`git diff --check`、生成物与锁文件同步；C3.3/C3.4 遥测脱敏属性测试、提交历史凭据扫描 clean，`.env.local` 未入库；C3.5 消除 `shell: true`、不可达分支与生成器开销；C3.6 见下节。
+  - **C4 = PASS**：C4.1/C4.2 本页；C4.3 `docs/schema.md`、`CONTEXT.md` `N/A（数据形状与领域词未变）`；C4.4 ADR-0004 与 0001–0003 边界说明、research 审计与台账；C4.5 中英 README 已在 Task 9 同步，本轮 `N/A（无新增用户配置项）`；C4.6 `docs/handoff.md`；C4.7 drive skill、`CLAUDE.md`、`docs/agents/contract-governance.md`；C4.8 frontmatter/索引/链接核对；C4.9 三轮自校准完成。
+  - **C5 = PASS**：C5.1–C5.3 精确暂存与 `1173a5d..HEAD` 逐笔提交审计（无凭据/票外文件）；C5.4 Standards（`agent-257`）与 C5.5 Spec（`agent-258`）隔离初审及修复后复审；C5.6 全部 Critical/Important 修复，`payoffs=120` 经 TS Zod 实测证伪；C5.7 实质修复后重新冻结 T0''/T0_final 并由两名独立 reviewer 完成受影响轴复审，最终两轴均 `Ready to land: Yes`。
+  - **C6.1 = PASS / C6.2 = PASS**：全部行为缺陷与测试夹具缺陷补 RED 后修至 GREEN，重跑全量门禁与对应 review 轴通过。
+  - **C6.3 = PASS**：已忠实转录 T0_final、C1–C5、C6.1/C6.2、AC/TDD、本地门禁、双轴结论、修复回归、知识维护与全部 `N/A`/剩余风险。
+  - **C6.4 = PASS**：独立 reviewer（`agent-257`，未参与实现）精确比较 `T0_final (58f14199) → T1 (0388acdd)`，确认仅改动本页预留 `### 完成审核证据` 节（+29/-1 行），索引 tree 等于 T1，标识、门禁、形式化、基准、行数与双轴演进转录均与原始证据一致。C6.5–C6.7 按仓库约定不在 Wiki 提前宣称。
+- **验收与 TDD**：
+  - 本地预留 #76。AC1 后端仅 Python：`apps/server` 删除，`apps/server-py` 接管 33 路由与 `run-step`。AC2 提速：生产对生产（开启全部 33 路由出口校验）`listWorks` 8.360→1.884ms（4.44x）、`approveOutline` 1.83x、`saveOutlineCas` 1.64x、`saveProseCas` 1.56x。AC3 代码减半：手写后端 -57.1%（13,623→5,838 行），手写后端+契约 -48.2%（15,471→8,016 行），含派生 `openapi.json`（9,380 行）与 `api.ts`（286 行）物理行 +14.3%，已透明披露。AC4 历史 bug 属性化：`packages/contracts/test/property/` 与 `apps/server-py/tests/test_historical_properties.py`、`test_store_property.py`。AC5 形式化：`INV-01`..`INV-11`，v2 穷尽 6,253 状态 / 59,267 迁移 0 违例，v3 100 万状态 / 878 万迁移 0 违例触及上限，6 变异反例全检出。
+  - RED→GREEN 证据：`test_contract_parity_regressions.py`（9 项，含 33/33 路由出口 fail-closed、缺省 `chapter`、405 信封）、`test_runtime_regressions.py`（8 项）、`test_store_property.py`（新增锁释放、原地 finalize CAS、扩展重放身份确定性回归 + 5 组全新 Hypothesis 存储目录种子全绿）、`formal/test_model_check.py`（11 项）、跨语言 `fast-check` 差分。
+- **本地门禁**（2026-12-04，T0_final `58f14199`，日志存 `.ryugi/sdd/superman-gamora-longshot/final-*`）：
+  - `pnpm test`：pytest **70 passed**、formal **11 tests OK**、contracts **151 passed**、cli **254 passed**、web **256 passed**；另以 5 个全新 `HYPOTHESIS_STORAGE_DIRECTORY` 种子（7/101/2026/99991/424242）验证无缓存全绿。
+  - `pnpm typecheck`：mypy 16 文件 0 问题 + tsc 全绿；`pnpm lint`：ruff + eslint 全绿；`pnpm build`：exit 0（仅既有 Vite >500 kB chunk 提示）。
+  - 真实 uvicorn 进程 `node scripts/http-contract-suite.mjs --url ...`：`PASS: 33 routes, 127 assertions`。
+  - `node scripts/production-smoke.mjs`：PASS；`node scripts/container-smoke.mjs`：PASS（非 root、双章、整卷备份恢复、自清理镜像）。
+  - `python3 -m formal.model_check`：v2 `exhausted=true, exploredStates=6253, exploredTransitions=59267, violation=null`；`--max-version 3 --max-states 1000000`：`exploredStates=1000000, exploredTransitions=8787916, violation=null, exhausted=false`。
+  - secret/安全检查：提交历史无密钥/token，`.env.local` 未纳入，脱敏属性测试通过。
+- **双轴 review**：
+  - Standards 轴（`agent-257`）：初审 `No` → 修复后复审 `Yes`（3 Minor）→ 全新 Hypothesis 运行抓出测试/模型同桶状态翻转失配 → 修复并核验 5 组全新种子与 250 例无缓存压力探索后终审 **`Ready to land: Yes`**。
+  - Spec 轴（`agent-258`）：初审 `No` → 修复后复审抓出出口中间件路径模板失配（N1，29/33 路由未命中）及缺省 `chapter` 错误码（N2）→ 修复路径归一化与 Starlette `_StreamingResponse.body_iterator` 读取后终审 **`Ready to land: Yes`**。
+- **修复与回归**：修复提交 `9a43eeb`、`cefde96`、`e582ee0`；全部单元/属性/形式化/类型/lint/构建/黑盒/生产/容器门禁及两轴复审均通过。
+- **知识维护**：Wiki 009/016/033/075/076 与索引、ADR-0001–0004、`docs/research/{performance-baseline,historical-bug-inventory}.md`、`formal/INVARIANTS.md`、`CLAUDE.md`、`docs/agents/contract-governance.md`、`docs/handoff.md`、drive skill 已同步；`docs/schema.md`、`CONTEXT.md`、README `N/A（模型/词汇/用户配置未变）`。
+- **发布前裁决**：`PASS`。独立 reviewer（`agent-257`）attestation 原文：`C6.4 Attestation: PASS — T0_final→T1 仅修改 Wiki 076 预留证据字段，证据转录与 T1 完整候选核验通过。` 剩余风险：远程 LLM 墙钟与真实供应商质量未在本票验证；Web/CLI 渐进流式渲染与断连自动取消上游请求留待后续票据；仅本地交付，远端 CI/PR 未执行（后续落地需按 C7 回读远端检查）。
 
 ## 边界与非目标
 
