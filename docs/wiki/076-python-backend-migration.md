@@ -20,7 +20,7 @@ last_context_reviewed: "2026-12-04"
 - **读取时机**：修改后端 API、SQLite 存储、流水线、模型运行时、Web/CLI 传输类型或运行基准/形式化检验时。
 - **原始目的**：用户要求优化性能、精简一半代码且不破坏行为、把历史修复转为属性测试、提炼并形式化证明隐式不变量，且后端只允许使用 Python/Rust/C++；用户在 Plan mode 选择了 **Python FastAPI 契约等价重写**。
 - **实际落地**：`apps/server-py`（Python 3.13 + FastAPI + `sqlite3` + `httpx` + mypy/ruff）接管全部 33 条路由与 `run-step` worker；`apps/server` TS 包整体删除；Zod 契约由 `packages/contracts/src/openapi.ts` 确定性导出 `openapi.json`，Web 改由生成的 `RpcRouteTree` 驱动；建立 `formal/model_check.py` 穷尽式有界模型检验（`INV-01`..`INV-11` + 6 变异反例）及 TS `fast-check`（驱动真实 Python 进程）/ Python `hypothesis` 双侧差分属性测试。
-- **当前价值**：公开 HTTP 协议、错误优先级、命令观测回执、SQLite v5 schema/迁移、CAS、`A4N_SEED_DEMO` 与卷恢复完全兼容；生产对生产 `listWorks` p50 提速 4.68x、`saveProseCas` 1.91x；手写后端代码减少 57.6%，手写后端+契约减少 48.6%（派生产物口径见审计报告）。
+- **当前价值**：公开 HTTP 协议、错误优先级、命令观测回执、SQLite v5 schema/迁移、CAS、`A4N_SEED_DEMO` 与卷恢复完全兼容；生产对生产 `listWorks` p50 提速 4.68x、`saveProseCas` 1.91x；手写后端代码减少 57.4%，手写后端+契约减少 48.4%（派生产物口径见审计报告）。
 - **后续变化**：无。
 - **代码入口**：`apps/server-py/src/agent4novel_server/{app,pipeline,store,contracts,llm,author_config,static_web,runner,seed,main}.py`；`packages/contracts/{openapi.json,src/openapi.ts,scripts/export-openapi.ts}`；`formal/model_check.py`。
 
@@ -56,7 +56,7 @@ last_context_reviewed: "2026-12-04"
 
 ### 完成审核证据
 
-待 Task 10 冻结 T0 与独立双轴 review 后按清单填写。
+待修复后候选 T0'' 冻结与 Standards/Spec 轴复审通过后按清单 C6.3 填写。
 
 ## 边界与非目标
 

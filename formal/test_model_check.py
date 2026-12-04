@@ -130,6 +130,16 @@ class ModelCheckTest(unittest.TestCase):
         self.assertEqual(selected.head("beat")[1], 3)
         self.assertEqual(selected.head("beat")[2], "pending")
 
+    def test_setting_finalize_binds_version_only_and_reports_already_approved(self) -> None:
+        model = ReferenceModel(boundary="route")
+        state = dict(model.frontier_states())["extension-proposed"]
+        next_state, outcome = model.step(state, ("finalize", "setting", "wrong-id", 1, False))
+        self.assertEqual(outcome, "artifact-already-approved")
+        self.assertEqual(next_state, state)
+        conflict, outcome = model.step(state, ("finalize", "setting", "wrong-id", 2, False))
+        self.assertEqual(outcome, "version-conflict")
+        self.assertEqual(conflict, state)
+
     def test_chapter_replanning_chain_over_approved_beat_preserves_inv09(self) -> None:
         model = ReferenceModel()
         state = dict(model.frontier_states())["chapter1-approved"]
