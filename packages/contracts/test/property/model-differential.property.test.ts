@@ -90,7 +90,7 @@ async function seedFrontier(workId: string, frontier: Frontier) {
       extension: { title: '补充设定', items: [{ title: '旧桥规则', content: '新设定：雨夜旧桥' }] },
     })
     expect(res.status).toBe(201)
-    return
+    return setting.id
   }
   await http('POST', `${base}/advance`, {})
   const beat = headList(await artifacts(workId), 'beat', 1)!
@@ -100,6 +100,7 @@ async function seedFrontier(workId: string, frontier: Frontier) {
     const prose = headList(await artifacts(workId), 'prose', 1)!
     await http('POST', `${base}/artifacts/prose/approve`, { chapter: 1, expectedArtifactId: prose.id, expectedHeadVersion: prose.version, content: prose.content })
   }
+  return setting.id
 }
 
 async function realHeads(workId: string): Promise<Record<string, [number, string]>> {
@@ -111,7 +112,7 @@ async function realHeads(workId: string): Promise<Record<string, [number, string
   return heads
 }
 
-async function executeReal(workId: string, command: Command): Promise<string> {
+async function executeReal(workId: string, command: Command, initialSettingId?: string): Promise<string> {
   const base = `/api/works/${workId}`
   const list = await artifacts(workId)
   const head = (kind: string) => headList(list, kind, kind === 'beat' || kind === 'prose' ? 1 : undefined)
@@ -156,9 +157,12 @@ async function executeReal(workId: string, command: Command): Promise<string> {
   }
   if (op === 'propose_extension') {
     const setting = head('setting')
+    const expectedBase = arg3 === '*'
+      ? { artifactId: setting?.id ?? 'missing', version: setting?.version ?? 1 }
+      : { artifactId: arg3 === 1 ? (initialSettingId ?? setting?.id ?? 'missing') : (setting?.id ?? 'missing'), version: arg3 }
     const res = await http('POST', `${base}/setting-extensions`, {
       requestId: REQ_UUID,
-      expectedBase: { artifactId: setting?.id ?? 'missing', version: arg3 === '*' ? setting?.version ?? 1 : arg3 },
+      expectedBase,
       extension: { title: '补充设定', items: [{ title: '旧桥规则', content: String(arg2) }] },
     })
     return res.status === 201 || res.status === 200 ? 'ok' : String(res.json.code)
@@ -232,20 +236,35 @@ const commandArb: fc.Arbitrary<Command> = fc.oneof(
 )
 
 describe('differential property: verified ReferenceModel vs real Python FastAPI/SQLite server', () => {
+  it('replays an approved extension against its original v1 artifactId after head advances (CI seed 483946816)', async () => {
+    const commands: Command[] = [
+      ['approve_extension', 'req-1'],
+      ['propose_extension', 'req-1', '新设定：雨夜旧桥', 1],
+      ['save_prose', '*', 1, 'pending', false],
+    ]
+    const expectedSteps = await askOracle('extension-proposed', commands)
+    const work = (await http('POST', '/api/works', { seed: 'ci-replay-repro' })).json as { id: string }
+    const initialSettingId = await seedFrontier(work.id, 'extension-proposed')
+    for (let i = 0; i < commands.length; i += 1) {
+      const actual = await executeReal(work.id, commands[i]!, initialSettingId)
+      expect({ i, cmd: commands[i], outcome: actual }).toEqual({ i, cmd: commands[i], outcome: expectedSteps[i]!.outcome })
+    }
+  }, 30_000)
+
   it('matches outcome codes and head versions/statuses across arbitrary command sequences', async () => {
     await fc.assert(fc.asyncProperty(
       fc.constantFrom<Frontier>('initial', 'prose-pending', 'extension-proposed', 'chapter1-approved'),
       fc.array(commandArb, { minLength: 1, maxLength: 10 }),
       async (frontier, commands) => {
         const work = (await http('POST', '/api/works', { seed: `差分-${frontier}` })).json as { id: string }
-        await seedFrontier(work.id, frontier)
+        const initialSettingId = await seedFrontier(work.id, frontier)
         const first = await realHeads(work.id)
         const normalized = commands.map(cmd => cmd[0] === 'start_next_chapter' && cmd[1] === '*'
           ? ['start_next_chapter', 'missing', cmd[2]] as Command
           : cmd)
         const expectedSteps = await askOracle(frontier, normalized)
         for (let i = 0; i < normalized.length; i += 1) {
-          const actual = await executeReal(work.id, normalized[i]!)
+          const actual = await executeReal(work.id, normalized[i]!, initialSettingId)
           expect({ i, cmd: normalized[i], outcome: actual }).toEqual({ i, cmd: normalized[i], outcome: expectedSteps[i]!.outcome })
           expect({ i, heads: await realHeads(work.id) }).toEqual({ i, heads: expectedSteps[i]!.heads })
         }
