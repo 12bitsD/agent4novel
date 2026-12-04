@@ -6,16 +6,15 @@ import os
 import stat
 import sys
 import uuid
-from contextvars import ContextVar
-from pathlib import Path
 from typing import Any
 
+from .author_config import write_all
 from .contracts import check_contract, iso_now, load_local_env
 from .errors import KnownError
 from .llm import ModelConfigError, ModelRuntime
 from .pipeline import _guard_ok
 from .steps import real_steps
-from .telemetry import safe_log, telemetry_for
+from .telemetry import telemetry_for
 
 CONSUMES = {
     "caption": (),
@@ -57,7 +56,7 @@ def _write_json_exclusive(directory: str, name: str, value: Any) -> None:
             raise StepRecordError(f"record-file-collision:{name}")
         fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            os.write(fd, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            write_all(fd, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -88,7 +87,7 @@ def _replace_json(directory: str, name: str, value: Any) -> None:
             raise StepRecordError(f"record-file-not-regular:{name}")
         fd = os.open(temporary, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         try:
-            os.write(fd, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
+            write_all(fd, (json.dumps(value, ensure_ascii=False, indent=2) + "\n").encode("utf-8"))
             os.fsync(fd)
         finally:
             os.close(fd)
@@ -170,7 +169,7 @@ class StepRecorder:
 def _validate_experiment_request(request: Any) -> str | None:
     if not isinstance(request, dict) or check_contract("stepExperimentRequestSchema", request):
         return "invalid-input"
-    step_id = request.get("stepId")
+    step_id = str(request.get("stepId") or "")
     step_input = request.get("input") or {}
     chapter_step = step_id in ("beat", "prose")
     regen = step_input.get("regeneration")
@@ -194,7 +193,7 @@ async def run_isolated_step(request: dict[str, Any], *, env: dict[str, str] | No
     if isinstance(request, dict) and isinstance(request.get("config"), dict) and request["config"].get("model"):
         env_map["A4N_MODEL"] = request["config"]["model"]
     selected_model = (request.get("config") or {}).get("model") if isinstance(request, dict) else None
-    step_id = request.get("stepId") if isinstance(request, dict) else "caption"
+    step_id = str(request.get("stepId") or "caption") if isinstance(request, dict) else "caption"
     base = {"runId": run_id, "stepId": step_id, "executionMode": "live", "model": selected_model or "deepseek:deepseek-chat"}
     recorder: StepRecorder | None = None
     parsed_ok = False
@@ -247,7 +246,7 @@ async def run_isolated_step(request: dict[str, Any], *, env: dict[str, str] | No
                             "providerOptions": {"longcat": {"thinking": {"type": settings["thinking"]}}} if settings.get("thinking") else None,
                         },
                         "maxOutputTokens": kwargs.get("max_output_tokens") or 8000,
-                        "maxRetries": 0 if step_id in ("setting", "beat", "prose") else None,
+                        "maxRetries": 0,
                         "requestTimeoutMs": runtime.request_timeout_ms,
                     }
                 )
@@ -257,7 +256,7 @@ async def run_isolated_step(request: dict[str, Any], *, env: dict[str, str] | No
         if request.get("systemPrompt"):
             original_system_for = runtime.system_for
             sp_override = request["systemPrompt"]
-            runtime.system_for = lambda sid, cfg, override=None: original_system_for(sid, cfg, override or sp_override)  # type: ignore[method-assign]
+            runtime.system_for = lambda step_id, config, override=None: original_system_for(step_id, config, override or sp_override)  # type: ignore[method-assign]
         step_fn = real_steps(runtime)[step_id]
         step_input = {**request["input"], "upstream": upstream, "workId": run_id}
         output = await step_fn(step_input, request.get("config") or {})

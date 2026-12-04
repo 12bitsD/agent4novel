@@ -40,6 +40,8 @@ MUTATIONS = frozenset(
         "allow_generic_approve_beat",
         "skip_commit_precondition",
         "corrupt_extension_candidate",
+        "leak_lock_on_stale_commit",
+        "skip_chapter_baseline_cas",
     }
 )
 
@@ -52,6 +54,10 @@ class ModelState:
     extensions: Tuple[Tuple[str, ExtensionRecord], ...] = ()
     serial: int = 0
     last_commit_stale: bool = False
+    lock_leaked: bool = False
+    chapter_starts: Tuple[Tuple[int, str, int], ...] = ()
+    ch2_beats: Tuple[Tuple[str, int, Tuple[Tuple[str, str, int], ...]], ...] = ()
+    last_start_stale: bool = False
 
     def head(self, kind: str) -> Optional[Head]:
         return dict(self.heads).get(kind)
@@ -173,6 +179,11 @@ class ReferenceModel:
             approved, outcome = self.step(proposed, ("approve_extension", "req-1"))
             if outcome == "ok":
                 frontier.append(("extension-approved", approved))
+        prose_head = prose_pending.head("prose")
+        assert prose_head is not None
+        chapter1_approved, outcome = self.step(prose_pending, ("finalize", "prose", prose_head[0], prose_head[1], True))
+        if outcome == "ok":
+            frontier.append(("chapter1-approved", chapter1_approved))
         return frontier
 
     @staticmethod
@@ -243,7 +254,15 @@ class ReferenceModel:
                     current = (current or ()) + (("prose", prose_head[0], prose_head[1]),)
             stale = current != captured
             if stale and "skip_commit_precondition" not in self.mutations:
-                return replace(state, lock=None), "upstream-changed"
+                head_now = state.head(step_kind)
+                same_bucket_stale = any(
+                    ref[0] == step_kind and (head_now is None or head_now[0] != ref[1] or head_now[1] != ref[2])
+                    for ref in captured
+                )
+                code = "version-conflict" if same_bucket_stale else "upstream-changed"
+                if "leak_lock_on_stale_commit" in self.mutations:
+                    return replace(state, lock_leaked=True), code
+                return replace(state, lock=None), code
             status = "approved" if step_kind == "caption" else "pending"
             payload: Tuple = (2,) if step_kind == "creative" else (True,)
             next_state, _ = self._append(state, step_kind, status, payload, captured, "generate")
@@ -316,6 +335,8 @@ class ReferenceModel:
 
         if op == "generic_set_status":
             _, kind, status = command
+            if self.boundary == "route" and kind == "creative":
+                return state, "direction-not-selected"
             if kind in DEDICATED_FINALIZE_KINDS:
                 if not (kind == "beat" and "allow_generic_approve_beat" in self.mutations):
                     return state, f"{kind}-approval-required"
@@ -369,7 +390,7 @@ class ReferenceModel:
             if setting is None or setting[2] != "approved":
                 return state, "setting-extension-stale"
             if (setting[0], setting[1]) != (record[1], record[2]):
-                return state, "setting-extension-base-conflict"
+                return state, "setting-extension-stale"
             if self._has_pending_chapter(state):
                 return state, "setting-extension-chapter-pending"
             base_exts = setting[3][1] if len(setting[3]) > 1 else ()
@@ -381,6 +402,99 @@ class ReferenceModel:
             )
             approved_record: ExtensionRecord = ("approved", record[1], record[2], record[3], candidate[0], candidate[1])
             return _with_extension(next_state, request_id, approved_record), "ok"
+
+        if op == "cancel_extension":
+            _, request_id = command
+            record = state.extension_map().get(request_id)
+            if record is None:
+                return state, "setting-extension-not-found"
+            if record[0] == "cancelled":
+                return state, "ok"
+            if record[0] == "approved":
+                return state, "setting-extension-state-conflict"
+            cancelled: ExtensionRecord = ("cancelled", record[1], record[2], record[3], None, None)
+            return _with_extension(state, request_id, cancelled), "ok"
+
+        if op == "regenerate_pending_beat":
+            _, expected_version = command
+            if state.lock is not None:
+                return state, "advance-in-progress"
+            head = state.head("beat")
+            if head is None:
+                return state, "beat-gate-not-ready"
+            if head[1] != expected_version:
+                return state, "version-conflict"
+            if head[2] != "pending":
+                return state, "artifact-already-approved"
+            refs = self._upstream_refs(state, CONSUMES["beat"])
+            if refs is None:
+                return state, "beat-gate-not-ready"
+            next_state, _ = self._append(state, "beat", "pending", head[3], refs, "regenerate-beat")
+            return next_state, "ok"
+
+        if op == "regenerate_chapter_beat":
+            _, expected_beat_version, expected_prose_version = command
+            if state.lock is not None:
+                return state, "advance-in-progress"
+            beat, prose = state.head("beat"), state.head("prose")
+            if beat is None or prose is None:
+                return state, "version-conflict"
+            if beat[1] != expected_beat_version or prose[1] != expected_prose_version:
+                return state, "version-conflict"
+            if beat[2] != "approved" or prose[2] != "approved":
+                return state, "beat-gate-not-ready"
+            refs = self._upstream_refs(state, CONSUMES["beat"])
+            if refs is None:
+                return state, "beat-gate-not-ready"
+            next_state, _ = self._append(state, "beat", "pending", beat[3], refs, "chapter-regenerate-beat")
+            return next_state, "ok"
+
+        if op == "select_beat_variant":
+            _, choice, expected_version, original_version = command
+            if state.lock is not None:
+                return state, "advance-in-progress"
+            current = state.head("beat")
+            gate_ready = (
+                current is not None
+                and current[2] == "pending"
+                and self._upstream_refs(state, ("caption", "creative", "outline", "setting")) is not None
+            )
+            if not gate_ready:
+                return state, "beat-gate-not-ready"
+            if current[1] != expected_version:
+                return state, "version-conflict"
+            original = state.history_map().get(("beat", original_version))
+            if (
+                original is None
+                or original_version != current[1] - 1
+                or original[0] == current[0]
+                or original[1] != "pending"
+            ):
+                return state, "version-conflict"
+            if choice == "new":
+                return state, "ok"
+            next_state, _ = self._append(state, "beat", "pending", original[2], original[3], "beat-variant-original")
+            return next_state, "ok"
+
+        if op == "start_next_chapter":
+            _, expected_id, expected_version = command
+            if state.lock is not None:
+                return state, "advance-in-progress"
+            if any(ch == 2 for ch, _, _ in state.chapter_starts):
+                return state, "awaiting-approval"
+            beat, prose = state.head("beat"), state.head("prose")
+            if beat is None or prose is None or beat[2] != "approved" or prose[2] != "approved":
+                return state, "chapter-not-ready"
+            prior_entry = state.history_map().get(("prose", prose[1]))
+            if prior_entry is None or ("beat", beat[0], beat[1]) not in prior_entry[3]:
+                return state, "chapter-not-ready"
+            stale = (prose[0], prose[1]) != (expected_id, expected_version)
+            if stale and "skip_chapter_baseline_cas" not in self.mutations:
+                return state, "version-conflict"
+            serial = state.serial + 1
+            starts = state.chapter_starts + ((2, prose[0], prose[1]),)
+            ch2 = state.ch2_beats + ((f"beat-ch2-{serial}", 1, (("beat", beat[0], beat[1]), ("prose", prose[0], prose[1]))),)
+            return replace(state, serial=serial, chapter_starts=starts, ch2_beats=ch2, last_start_stale=stale), "ok"
 
         raise ValueError(f"unknown command: {command}")
 
@@ -448,14 +562,35 @@ class ReferenceModel:
             if kind in DEDICATED_FINALIZE_KINDS and entry[4] == "generic-set-status" and entry[1] == "approved":
                 return "INV-06", f"{kind} approved via generic setStatus"
 
+        if state.lock_leaked or (state.lock is not None and state.lock[0] not in CONSUMES):
+            return "INV-07", "generation lock leaked after terminal transition"
+        if state.lock is not None:
+            for ref_kind, ref_id, ref_ver in state.lock[1]:
+                entry = history.get((ref_kind, ref_ver))
+                if entry is None or entry[0] != ref_id:
+                    return "INV-07", f"lock captured unknown input ref {ref_kind}@{ref_ver}"
+
         if state.last_commit_stale:
             return "INV-10", "generation committed against stale upstream snapshot"
+
+        if state.last_start_stale:
+            return "INV-11", "next chapter started against stale previous prose head"
+        for chapter, prev_id, prev_ver in state.chapter_starts:
+            prev = history.get(("prose", prev_ver))
+            if chapter != 2 or prev is None or prev[0] != prev_id or prev[1] != "approved":
+                return "INV-11", f"chapter {chapter} started from non-approved or missing prose v{prev_ver}"
 
         for kind, upstreams in (("beat", ("outline", "setting")), ("prose", ("beat", "setting"))):
             if kind in heads:
                 for upstream in upstreams:
                     head = heads.get(upstream)
-                    if head is None or head[2] != "approved":
+                    if head is None:
+                        return "INV-09", f"{kind} exists while {upstream} is missing"
+                    if head[2] != "approved":
+                        if kind == "prose" and upstream == "beat" and head[1] >= 2:
+                            has_approved_beat = any(entry[1] == "approved" for (k, _v), entry in history.items() if k == "beat")
+                            if has_approved_beat:
+                                continue
                         return "INV-09", f"{kind} exists while {upstream} is not approved"
 
         for request_id, record in state.extensions:
@@ -502,9 +637,25 @@ class ReferenceModel:
         for kind in ("setting", "beat", "prose"):
             commands.append(("generic_set_status", kind, "approved"))
 
+        beat = state.head("beat")
+        if state.lock is None and beat is not None and beat[1] < max_version and self._upstream_refs(state, CONSUMES["beat"]) is not None:
+            if beat[2] == "pending":
+                commands.append(("regenerate_pending_beat", beat[1]))
+            elif prose is not None and prose[2] == "approved":
+                commands.append(("regenerate_chapter_beat", beat[1], prose[1]))
+            if beat[1] >= 2 and beat[2] == "pending":
+                commands.append(("select_beat_variant", "new", beat[1], beat[1] - 1))
+                commands.append(("select_beat_variant", "original", beat[1], beat[1] - 1))
+
+        if state.lock is None and prose is not None and prose[2] == "approved" and not state.chapter_starts:
+            commands.append(("start_next_chapter", prose[0], prose[1]))
+            if prose[1] > 1:
+                commands.append(("start_next_chapter", prose[0], prose[1] - 1))
+
         commands.append(("propose_extension", "req-1", "新设定：雨夜旧桥", "*"))
         if "req-1" in state.extension_map():
             commands.append(("approve_extension", "req-1"))
+            commands.append(("cancel_extension", "req-1"))
         return commands
 
 
@@ -528,17 +679,17 @@ def explore(model: ReferenceModel, max_version: int = 2, max_states: int = 60_00
         for command in model.actions(state, max_version):
             next_state, outcome = model.step(state, command)
             transitions += 1
-            if outcome != "ok":
+            step_trace = trace + (f"{command} -> {outcome}",)
+            post_violation = model.check_invariants(next_state)
+            if post_violation is not None:
+                return CheckResult(len(visited), transitions, False, Violation(post_violation[0], post_violation[1], step_trace))
+            if outcome not in ("ok", "awaiting-approval"):
                 continue
             if next_state == state:
                 continue
             if next_state not in visited:
-                visited[next_state] = trace + (f"{command} -> {outcome}",)
+                visited[next_state] = step_trace
                 queue.append(next_state)
-            post_violation = model.check_invariants(next_state)
-            if post_violation is not None:
-                bad_trace = visited[next_state] if visited[next_state][-1] != "<initial>" else trace + (f"{command} -> {outcome}",)
-                return CheckResult(len(visited), transitions, False, Violation(post_violation[0], post_violation[1], bad_trace))
     return CheckResult(len(visited), transitions, True, None)
 
 

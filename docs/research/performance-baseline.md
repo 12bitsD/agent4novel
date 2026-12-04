@@ -1,61 +1,55 @@
-# 性能基线与提速目标（固定点 `1173a5d`）
+# 性能基线与代码量审计（固定点 `1173a5d` ↔ Python FastAPI 评审后候选）
 
 ## 测量方法
 
-- 工具：`node scripts/bench-baseline.mjs --label <name> --out <file>`（Node 标准库，无额外依赖；支持 `--url` 对任意 TS/Python 服务复测）。
-- 环境：macOS arm64，Node v24.22.1，demo（FakeStep）模式，SQLite 临时目录，20 个作品，每项 200 次迭代（`advanceDemo` 100 次）。
-- 边界：本基线只测本地 HTTP + SQLite + 序列化/状态机；不含远程 LLM 网络与吐字耗时。
+- 工具：`node scripts/bench-baseline.mjs [--impl python|ts|ts-prod] [--url <baseUrl>] [--works 20] [--iterations 200] [--cold-starts 15] --label <name> --out <file>`（Node 标准库，无额外依赖）。
+- 对照口径：**生产对生产**。TS 基线在固定点 `1173a5d` 临时 worktree 中执行 `pnpm --filter @agent4novel/server build` 后以 `node apps/server/dist/start.js` 运行；Python 在当前候选以 `uv run --directory apps/server-py python -m agent4novel_server.main` 运行。两侧均使用 demo（FakeStep）模式、临时 SQLite 目录、已构建的 `apps/web/dist`。
+- 环境：macOS arm64，Node v24.22.1，Python 3.13；20 个作品，每项 200 次迭代（选定/大纲审批/正文保存 60 次，`advanceDemo` 100 次，冷启动 15 次）。
+- 边界：只测本地 HTTP + SQLite + 序列化/状态机 + 进程冷启动；不含远程 LLM 网络与吐字耗时。
 
-## 固定点实测（`ts-1173a5d`）
+## 生产对生产实测对账（2026-12-04，`ts-1173a5d-prod` vs `py-reviewed`）
 
-| 场景 | p50 | p95 | p99 | 吞吐 (ops/s) |
+| 场景 | TS 生产基线 p50 | Python p50 | 提速倍数（p50） | TS p95 → Python p95 |
 |---|---:|---:|---:|---:|
-| `GET /api/health` | 0.158 ms | 0.233 ms | 0.435 ms | 5,784.6 |
-| `GET /api/works`（20 作品书架） | 8.752 ms | 10.504 ms | 13.232 ms | 110.9 |
-| `GET /api/works/:id` | 0.928 ms | 1.396 ms | 1.658 ms | 1,008.6 |
-| `PUT .../artifacts/creative`（CAS 草稿保存） | 1.945 ms | 2.553 ms | 2.898 ms | 508.0 |
-| `POST .../advance`（caption→creative） | 1.859 ms | 2.565 ms | 2.925 ms | 506.1 |
+| `GET /api/works`（20 作品书架） | 8.360 ms | **1.787 ms** | **4.68x** | 10.454 → 2.233 ms |
+| `POST .../artifacts/prose/save`（CAS 保存） | 3.472 ms | **1.815 ms** | **1.91x** | 4.650 → 2.742 ms |
+| `POST .../artifacts/outline/approve` | 1.929 ms | **1.101 ms** | **1.75x** | 2.408 → 1.567 ms |
+| `PUT .../artifacts/outline`（CAS 保存） | 2.415 ms | **1.469 ms** | **1.64x** | 3.098 → 2.239 ms |
+| `POST .../artifacts/creative/select` | 1.457 ms | **1.081 ms** | **1.35x** | 2.008 → 1.552 ms |
+| `PUT .../artifacts/creative`（CAS 保存） | 1.762 ms | **1.397 ms** | **1.26x** | 2.397 → 1.912 ms |
+| `GET /api/works/:id` | 0.822 ms | **0.655 ms** | **1.25x** | 1.192 → 0.982 ms |
+| `POST .../advance`（caption→creative） | 1.689 ms | **1.521 ms** | **1.11x** | 2.671 → 2.290 ms |
+| `run-step` worker 冷启动（进程启动至响应） | 132.900 ms | **116.558 ms** | **1.14x** | 172.551 → 121.124 ms |
+| `a4n --help` CLI 冷启动 | 82.973 ms | **76.515 ms** | **1.08x** | 142.310 → 104.560 ms |
+| `GET /api/health`（无 DB 空路由） | 0.160 ms | 0.309 ms | 0.52x（略慢） | 0.222 → 0.372 ms |
+| `GET /`（静态 `index.html`） | 0.335 ms | 0.696 ms | 0.48x（略慢） | 0.462 → 0.807 ms |
 
-## 热点归因
+补充说明：
+- 在 Task 9 初步迁移（未恢复完整递归 `jsonValueSchema`、无出口中间件、同步调用未卸载线程池）时，`listWorks` p50 曾达 1.099 ms；双轴 review 要求恢复严格损坏行拒绝、出口响应校验并消除事件循环阻塞后，通过将 `jsonValueSchema` 编译为单遍谓词 `_is_json_value`、对象单遍校验与消除生成器分配，最终稳定在 **1.787 ms**。
+- 空 `health` 与静态首页在 Python 侧略慢，原因是 ASGI 中间件与 `asyncio.to_thread` 打开文件的固定调度成本；在毫秒以下量级不影响创作主链路。
+- 远程 LLM 端到端生成墙钟受上游供应商吐字速度限制，换语言不可能提速 100x；`ModelRuntime` 改用 `httpx` 连接池、SSE 流式传输与总墙钟超时，并复用作者配置快照。
 
-1. **`listWorks` 读放大仍在 CPU/校验层**：#68 已把 SQL 从 `1 + 2N` 降为常数次，但 `SqliteStore.listWorks()` 仍对每个作品的每个 head 执行完整 JSON 解析与 Zod 内容校验，`routes/works.ts` 又对摘要数组二次 `workListResponseSchema` 校验。20 个作品即达 8.75ms（约为 `getWork` 的 9.4 倍、`health` 的 55 倍），且随作品数与正文长度线性膨胀。
-2. **多层重复校验**：同一请求在路由入参、Store 行解码、Pipeline 快照、路由出参 DTO 至少经历 2–4 次 Zod 深遍历。
-3. **CLI/worker 冷启动**：`run-step` 每次 spawn `node --import tsx` worker，进程启动与 TS 转译带来百毫秒级固定开销。
-4. **LLM 端到端等待**：`llm-call.ts` 使用非流式 `generateObject`，`maxOutputTokens` 8k–16k，用户需等完整 JSON 生成完毕才能看到结果；此耗时由上游 provider 决定，换语言不能提速 100x，只能靠流式渐进反馈、快照复用与并行化降低可感知等待。
+## 热点归因与关键优化
 
-## 提速验收口径
+1. **`listWorks` 读放大**：#68 已将 SQL 降为常数次，但 TS 仍在 `SqliteStore.listWorks()` 对每个 head 做完整 Zod 深校验，路由再做二次摘要校验。Python 以单次 SQL 聚合 approved 章节数 + 编译谓词单遍校验，消除通用校验器递归下降开销。
+2. **多层重复校验**：Python 在启动期将 `openapi.json` 编译为原生布尔谓词（`fast_valid`），仅在失败时回退扩展 `jsonschema` 生成 `issues`；跨字段 `superRefine` 通过传递闭包剪枝（`_has_semantics`）只在相关 schema 上执行。
+3. **CLI/worker 冷启动**：`run-step` 移除 `node --import tsx` TS 转译层，改为 Python stdio worker（生产容器内直接 `python -m agent4novel_server.runner`；本机开发默认 `uv run`，支持 `A4N_STEP_WORKER` 以可执行路径或 JSON argv 覆盖，不使用 shell）。
 
-- Python/FastAPI 迁移后必须复跑同一脚本对比 p50/p95；不预设「Python 必然比 Node 快」，如实报告每项倍数。
-- `listWorks` 在新后端中以一次轻量 SQL 投影（`seed` 前缀 + approved 正文计数）计算摘要，仅对损坏行按需解码，目标相对 `ts-1173a5d` 同规模书架读取提速 ≥10x，且保留损坏 head 拒绝语义。
-- CLI HTTP 复用 keep-alive；`run-step` 消除 `tsx` worker 依赖。
+## 代码量审计（2026-12-04 评审后实测）
 
-## Python FastAPI 迁移后实测对账（2026-12-04，同机同脚本 `py-final`）
+统计非测试生产文件（排除 `*.test.*`、`test/`、`tests/`、`node_modules/`、`.venv/`、`dist/`、锁文件与 `.ryugi/`）。独立 reviewer 指出 Task 9 的「-53.3%」未计入运行时加载的 `packages/contracts/openapi.json`，且恢复全部 Zod `.trim()`/`superRefine`、出口校验与类型标注后后端代码有所增加。以下同时列出手写代码与派生产物两种口径，不做隐瞒：
 
-| 场景 | TS 基线 p50 | Python p50 | 提速倍数（p50） | TS p95 → Python p95 |
-|---|---:|---:|---:|---:|
-| `GET /api/health` | 0.158 ms | 0.238 ms | 0.66x（无 DB 空路由，ASGI 略高） | 0.233 → 0.375 ms |
-| `GET /api/works`（20 作品书架） | 8.752 ms | **1.099 ms** | **7.96x** | 10.504 → 1.555 ms |
-| `GET /api/works/:id` | 0.928 ms | **0.493 ms** | **1.88x** | 1.396 → 1.044 ms |
-| `PUT .../artifacts/creative`（CAS 保存） | 1.945 ms | **0.893 ms** | **2.18x** | 2.553 → 1.553 ms |
-| `POST .../advance`（caption→creative） | 1.859 ms | **1.361 ms** | **1.37x** | 2.565 → 2.011 ms |
-
-- **达标与未达标项**：书架读放大热点达成近 8x 提升，CAS 写与作品详情提升 1.9–2.2x；纯空路由 `health` 与远程 LLM 生成墙钟未达 100x（受 ASGI 框架固定开销与上游供应商吐字速度限制，符合物理边界）。
-- **关键优化**：①`openapi.json` 启动期编译为原生 Python 谓词（消除 77% 的 `jsonschema.descend` 调用开销）；②`listWorks` 单次 SQL 聚合章节数 + 单遍校验（消除 TS 的三层重复 Zod 校验）；③JSON 专用轻量 `clone`；④`httpx` 连接池 + SSE/JSON 自适应。
-
-## 代码量审计（固定点 `1173a5d` ↔ Python 迁移候选）
-
-统计范围：非测试生产代码（不含 `*.test.*`、文档、锁文件与 `.ryugi`）。
-
-| 口径 | 迁移前（TS） | 迁移后（Python + TS） | 净变化 |
+| 口径 | 固定点 `1173a5d`（TS） | Python 评审后候选 | 净变化 |
 |---|---:|---:|---:|
-| 后端 + 共享契约（不含生成物与脚本） | 15,419 行 | 7,207 行 | **-53.3%** |
-| 后端 + 契约 + 工具脚本 | 15,469 行 | 7,882 行（含生成物 8,168 行） | **-49.0%（含生成物 -47.2%）** |
-| 后端 + 契约 + CLI + 脚本 | 19,480 行 | 11,890 行（含生成物 12,176 行） | **-39.0%（含生成物 -37.5%）** |
+| 仅后端实现代码（不含 Skills 文档、测试） | 13,623 行 | **5,779 行** | **-57.6%** |
+| 后端 + 共享契约手写代码（含 197 行 Skills，不含 `openapi.json` 与 `generated/api.ts`） | 15,471 行 | **7,957 行** | **-48.6%** |
+| 派生契约产物：`packages/contracts/openapi.json` | 0 行（未独立落盘） | 9,380 行（由 Zod 经 `pnpm openapi` 确定性生成；Task 9 内联版曾为 26,304 行，已通过 `$ref` 去重减少 64.3%） | +9,380 行 |
+| 派生契约产物：`packages/contracts/src/generated/api.ts` | 0 行 | 286 行 | +286 行 |
+| 后端 + 契约（含上述派生产物物理行） | 15,471 行 | 17,623 行 | +13.9% |
+| 后端 + 契约 + 脚本 + CLI（手写，不含派生产物） | 19,794 行 | 13,015 行 | -34.3% |
 
-主要删减来源：
-1. 移除整个 `apps/server` TS 实现（13,768 行，含 #75 机械注释 2,145 行）；
-2. 消除 `InMemoryStore`（568 行）平行实现，Python `SqliteStore(":memory:")` 单实现复用；
-3. 嵌套内容/信封校验复用单一 `openapi.json`，不在 Python 重写 129 个重复 schema；
-4. `packages/contracts/src/generated/api.ts` 采用单行紧凑类型输出（286 行）。
-
-**未强行删减的部分**：`apps/cli`（4,008 行）中的未知写入回读/恢复矩阵（Beat/Prose/Creative/Setting 各自的错误优先级与恢复动作）及 Web 前端（4,625 行）属于既有验收契约的承载代码，为凑 50% 指标而删测试或合并恢复分支会引入 #75 同类回归，故保留并在 Wiki 076 记录后续可收敛项。
+口径结论：
+1. **后端实现本身净删减 57.6%**，「后端代码减半」成立；**后端 + 契约手写代码净删减 48.6%**（不含 Skills 文档计为 -49.2%），接近但未硬凑 50%。
+2. `packages/contracts/src/*.ts`（1,981 行）未删除的原因：Web 与 CLI 仍为 TypeScript，需要 Zod 做浏览器表单/提交恢复校验，且 Zod 是 `openapi.json` 的单一导出源头；若在 Python 手写第二套 129 schema，反而会制造跨语言漂移。
+3. `openapi.json` 是机器可再生的契约产物（类似锁文件或构建产物，提交入库以使 Python 运行时零 Node 依赖）。若把 2 空格缩进的 JSON 物理行当作代码行计入，总物理行数会增加；本报告明确披露这一事实，不靠压缩 JSON 缩进凑行数指标。
+4. **未删减任何测试或未知写入恢复分支来凑数**：服务端测试从原 TS 单测迁移并扩充为 Python pytest 66 项（含 23 项历史属性与 9 规则状态机差分）、TS `fast-check` 跨语言差分套件、契约/CLI/Web 测试，覆盖度较迁移前提升。

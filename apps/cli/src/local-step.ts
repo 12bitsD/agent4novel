@@ -400,11 +400,29 @@ function executeWorker(
     );
   }
   return new Promise<string>((resolve, reject) => {
-    const child = override
-      ? spawn(override, [], { stdio: ["pipe", "pipe", "pipe"], shell: true })
-      : spawn("uv", ["run", "--directory", serverPyDir, "python", "-m", "agent4novel_server.runner"], {
-          stdio: ["pipe", "pipe", "pipe"],
-        });
+    let command = "uv";
+    let args = ["run", "--directory", serverPyDir, "python", "-m", "agent4novel_server.runner"];
+    if (override) {
+      if (override.startsWith("[")) {
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(override);
+        } catch {
+          reject(new CliError("A4N_STEP_WORKER must be an executable path or a JSON argv array", "invalid-input"));
+          return;
+        }
+        if (!Array.isArray(parsed) || parsed.length === 0 || !parsed.every((item): item is string => typeof item === "string" && item.length > 0)) {
+          reject(new CliError("A4N_STEP_WORKER must be an executable path or a JSON argv array", "invalid-input"));
+          return;
+        }
+        command = parsed[0];
+        args = parsed.slice(1);
+      } else {
+        command = override;
+        args = [];
+      }
+    }
+    const child = spawn(command, args, { stdio: ["pipe", "pipe", "pipe"] });
     // 初始化本次 worker 的独立输出与关闭状态。
     const context = createWorkerContext(
       child,

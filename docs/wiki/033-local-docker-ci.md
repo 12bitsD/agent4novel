@@ -2,15 +2,15 @@
 wiki_id: "033"
 ticket: 33
 ticket_state: done
-context_state: current
+context_state: mixed
 summary: "本机同源Web/API生产镜像、整个SQLite数据目录卷与无密钥GitHub CI。"
 topics: ["docker", "production-build", "ci", "volume-recovery"]
-code_paths: ["Dockerfile", "compose.yaml", ".github/workflows/**", "apps/server/src/runtime/**", "apps/server/scripts/**", "scripts/**", "apps/cli/test/command-entry.test.ts", "package.json"]
-symbols: ["createApp", "parseServerConfig", "A4N_DATA_DIR", "A4N_SERVE_WEB"]
+code_paths: ["Dockerfile", "compose.yaml", ".github/workflows/**", "apps/server-py/src/agent4novel_server/main.py", "apps/server-py/src/agent4novel_server/static_web.py", "scripts/**", "package.json"]
+symbols: ["create_app", "AppServer", "A4N_DATA_DIR", "A4N_SERVE_WEB"]
 inherits: ["009", "016", "014"]
-changed_by: ["007", "008", "041", "043", "072"]
+changed_by: ["007", "008", "041", "043", "072", "076"]
 read_when: ["run-local-container", "debug-production-build", "verify-ci", "restore-container-volume"]
-last_context_reviewed: "2026-11-13"
+last_context_reviewed: "2026-12-04"
 ---
 
 # 033 — 本机 Docker Compose 与 GitHub CI
@@ -21,8 +21,8 @@ last_context_reviewed: "2026-11-13"
 - **原始目的**：[#33](https://github.com/12bitsD/agent4novel/issues/33)把Docker/CI从#7拆出，交付本机单用户可运行产物。
 - **实际落地**：compiled server＋精简依赖、同源静态Web/健康接口、非root镜像和Compose已落地；本机Linux容器两章、旧章修改、重建与整个目录备份恢复通过。quality/container workflow已配置；[PR37](https://github.com/12bitsD/agent4novel/pull/37)已合并，#33已关闭，最终源提交两项[CI](https://github.com/12bitsD/agent4novel/actions/runs/36653441274)均成功。
 - **当前价值**：继承 #9 整个数据目录、v1 迁移、短事务、显式 seed 与不自动恢复模型生成；部署范围由用户明确选择。
-- **后续变化**：[Wiki007](./007-author-agent-config.md)扩展恢复联验，验证作者配置与Prompt/Skill文件；[Wiki008](./008-bad-example-collection.md)再覆盖不可变坏例及SQLite v3恢复。公网/账号/镜像发布/自动部署不在本票；[Wiki 072](./072-runtime-static-lifecycle.md) 负责静态缓存与 listen/shutdown 证据。
-- **代码入口**：Hono公开应用、生产装配、server构建、Docker/Compose、质量/容器CI及验收脚本。
+- **后续变化**：[Wiki007](./007-author-agent-config.md)扩展恢复联验，验证作者配置与Prompt/Skill文件；[Wiki008](./008-bad-example-collection.md)再覆盖不可变坏例及SQLite v3恢复。公网/账号/镜像发布/自动部署不在本票；[Wiki 072](./072-runtime-static-lifecycle.md) 负责静态缓存与 listen/shutdown 证据；[Wiki 076](./076-python-backend-migration.md) 将容器运行时切换为多阶段构建（Node 构建 Web → `python:3.13-slim` + uv 运行 `agent4novel_server.main`），`container-smoke.mjs` 增加 `--rmi local` 自清理本地 smoke 镜像。
+- **代码入口**：`Dockerfile`、`compose.yaml`、`.github/workflows/ci.yml`、`apps/server-py/src/agent4novel_server/{main,app,static_web}.py`、`scripts/{production-smoke,container-smoke}.mjs`（原 TS `apps/server/**` 构建与装配落点已随 076 删除）。
 
 
 本页相关后续变化：静态资源同一路径校验与读取由 [Wiki043](./043-mvp-review-boundary-fixes.md) 跟踪。该票的修复候选与 main 发布状态分别判断，原完成审核不追改。

@@ -54,7 +54,7 @@ function renderTree(node, indent) {
 }
 
 const schemas = Object.entries(spec.components.schemas)
-  .map(([name, schema]) => `  ${JSON.stringify(name)}: ${tsType(schema)}`)
+  .map(([name, schema]) => `  ${JSON.stringify(name)}: ${name === 'jsonValueSchema' ? 'JsonValue' : tsType(schema)}`)
   .join('\n')
 
 const routeTree = {}

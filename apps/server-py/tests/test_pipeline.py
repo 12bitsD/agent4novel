@@ -5,7 +5,6 @@ import asyncio
 import pytest
 
 from agent4novel_server.errors import KnownError
-from agent4novel_server.llm import ModelRuntime
 from agent4novel_server.pipeline import Pipeline, production_definition, work_view
 from agent4novel_server.steps import fake_steps
 from agent4novel_server.store import SqliteStore
@@ -126,7 +125,6 @@ async def test_creative_regeneration_and_two_phase_chapter_regeneration() -> Non
 @pytest.mark.asyncio
 async def test_advance_lock_conflict_and_release() -> None:
     store = SqliteStore(":memory:")
-    pipeline = make_pipeline(store)
     wid = store.create_work({"seed": "锁测试"})["id"]
     entered = asyncio.Event()
     release = asyncio.Event()

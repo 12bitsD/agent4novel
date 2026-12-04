@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+import threading
 import uuid
 from contextlib import contextmanager
 from typing import Any, Iterator
@@ -98,30 +99,34 @@ def _bad_example_from_row(row: sqlite3.Row) -> dict[str, Any]:
 class SqliteStore:
     def __init__(self, path: str) -> None:
         self.conn = open_sqlite_file(path)
-        self._lock_depth = 0
+        self._mutex = threading.RLock()
+        self._local = threading.local()
 
     def close(self) -> None:
-        self.conn.close()
+        with self._mutex:
+            self.conn.close()
 
     @contextmanager
     def _tx(self, mode: str = "IMMEDIATE") -> Iterator[None]:
-        if self._lock_depth > 0:
-            self._lock_depth += 1
+        with self._mutex:
+            depth = getattr(self._local, "depth", 0)
+            if depth > 0:
+                self._local.depth = depth + 1
+                try:
+                    yield
+                finally:
+                    self._local.depth -= 1
+                return
+            self.conn.execute(f"BEGIN {mode}")
+            self._local.depth = 1
             try:
                 yield
+                self.conn.execute("COMMIT")
+            except BaseException:
+                self.conn.execute("ROLLBACK")
+                raise
             finally:
-                self._lock_depth -= 1
-            return
-        self.conn.execute(f"BEGIN {mode}")
-        self._lock_depth = 1
-        try:
-            yield
-            self.conn.execute("COMMIT")
-        except BaseException:
-            self.conn.execute("ROLLBACK")
-            raise
-        finally:
-            self._lock_depth = 0
+                self._local.depth = 0
 
     def _read_work(self, work_id: str) -> dict[str, Any] | None:
         row = self.conn.execute("SELECT * FROM works WHERE id = ?", (work_id,)).fetchone()
@@ -417,7 +422,7 @@ class SqliteStore:
             self._require_work(work_id)
             work = self._read_detail(work_id)
             assert work is not None
-            prior = self._extension_record(work_id, request.get("requestId"))
+            prior = self._extension_record(work_id, str(request.get("requestId") or ""))
             record, created = propose_extension(work, request, prior)
             if created:
                 self._put_extension_record(record)
@@ -430,7 +435,7 @@ class SqliteStore:
             self._require_work(work_id)
             work = self._read_detail(work_id)
             assert work is not None
-            prior = self._extension_record(work_id, request.get("requestId"))
+            prior = self._extension_record(work_id, str(request.get("requestId") or ""))
             record, artifact, replay = act_on_extension(work, request, prior, operation)
             if replay:
                 if operation == "approve":

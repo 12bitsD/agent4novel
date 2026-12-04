@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import { describe, expect, it } from 'vitest'
-import { buildOpenApiDocument } from '../src/openapi.js'
+import { buildOpenApiDocument, buildOpenApiSpec } from '../src/openapi.js'
 import { productionApiRouteInventory, toOpenApiPath } from '../src/route-inventory.js'
 
 const specPath = fileURLToPath(new URL('../openapi.json', import.meta.url))
@@ -47,8 +47,21 @@ describe('OpenAPI 3.1 frozen HTTP contract', () => {
     }
   })
 
-  it('matches the committed openapi.json artifact without drift', () => {
+  it('matches the committed openapi.json artifact without drift from Zod contracts', () => {
     const committed = JSON.parse(readFileSync(specPath, 'utf8'))
     expect(committed).toEqual(buildOpenApiDocument())
+    expect(buildOpenApiSpec()).toEqual(committed)
+  })
+
+  it('preserves tightest chained bounds and trim semantics from Zod', () => {
+    const spec = buildOpenApiSpec()
+    const pack = spec.components.schemas.creativePackSchema
+    const props = pack.properties as Record<string, Record<string, unknown>>
+    expect((props.payoffs.items as Record<string, unknown>).maxLength).toBe(100)
+    expect((props.outline as Record<string, unknown>).items).toEqual({ $ref: '#/components/schemas/outlineHintSchema' })
+    expect(props.title['x-trim']).toBe('before')
+    const ext = spec.components.schemas.settingExtensionDraftSchema
+    const extProps = ext.properties as Record<string, Record<string, unknown>>
+    expect(extProps.title['x-trim']).toBe('after')
   })
 })
