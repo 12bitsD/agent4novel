@@ -295,7 +295,8 @@ class ReferenceModel:
                 if self.boundary == "store":
                     return state, "version-conflict"
                 return state, "beat-gate-not-ready" if kind == "beat" else "artifact-not-found"
-            if head[0] != self._resolve_id(state, kind, expected_id) or head[1] != expected_version:
+            id_mismatch = kind != "setting" and head[0] != self._resolve_id(state, kind, expected_id)
+            if id_mismatch or head[1] != expected_version:
                 return state, "version-conflict"
             if head[2] != "pending" and kind != "outline":
                 return state, "artifact-already-approved"
@@ -482,9 +483,10 @@ class ReferenceModel:
                 return state, "advance-in-progress"
             if any(ch == 2 for ch, _, _ in state.chapter_starts):
                 return state, "awaiting-approval"
-            beat, prose = state.head("beat"), state.head("prose")
-            if beat is None or prose is None or beat[2] != "approved" or prose[2] != "approved":
+            if self.next_step(state) is not None:
                 return state, "chapter-not-ready"
+            beat, prose = state.head("beat"), state.head("prose")
+            assert beat is not None and prose is not None
             prior_entry = state.history_map().get(("prose", prose[1]))
             if prior_entry is None or ("beat", beat[0], beat[1]) not in prior_entry[3]:
                 return state, "chapter-not-ready"

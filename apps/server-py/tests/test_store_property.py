@@ -63,6 +63,9 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
         _bootstrap_prose_pending(self.store, self.work_id)
         self.state = dict(self.model.frontier_states())["prose-pending"]
         self.captured: list[dict[str, Any]] | None = None
+        initial_setting = self._head("setting")
+        assert initial_setting is not None
+        self._initial_setting_id = initial_setting["id"]
 
     def teardown(self) -> None:
         self.store.close()
@@ -88,8 +91,7 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
             actual_outcome = "store-corrupted" if err.code == "invalid-stored-data" else "invalid-content"
 
         assert actual_outcome == expected_outcome, f"{command}: {actual_outcome} != {expected_outcome}"
-        if actual_outcome == "ok":
-            self.state = expected_state
+        self.state = expected_state
         assert self._heads() == {kind: [head[1], head[2]] for kind, head in self.state.heads}
 
     def _preconditions_for(self, refs: tuple[tuple[str, str, int], ...]) -> list[dict[str, Any]]:
@@ -107,7 +109,9 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
     def finalize(self, kind: str, req_id: str, version: int, non_empty: bool) -> None:
         def run() -> None:
             target = self._head(kind)
-            real_id = (target["id"] if target else "missing") if req_id == "*" else req_id
+            real_id = target["id"] if target else "missing"
+            if kind != "setting" and req_id != "*":
+                real_id = req_id
             content = dict(target["content"]) if target else {}
             if kind == "prose":
                 content = {"text": "定稿正文" if non_empty else "  "}
@@ -185,10 +189,15 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
     def propose_extension(self, text: str, base_version: Any) -> None:
         def run() -> None:
             setting = self._head("setting")
-            version = (setting["version"] if setting else 1) if base_version == "*" else base_version
+            if base_version == "*":
+                ref = {"artifactId": setting["id"] if setting else "missing", "version": setting["version"] if setting else 1}
+            elif base_version == 1:
+                ref = {"artifactId": self._initial_setting_id, "version": 1}
+            else:
+                ref = {"artifactId": setting["id"] if setting else "missing", "version": base_version}
             self.store.propose_setting_extension(self.work_id, {
                 "requestId": REQ_UUID,
-                "expectedBase": {"artifactId": setting["id"] if setting else "missing", "version": version},
+                "expectedBase": ref,
                 "extension": {"title": "补充设定", "items": [{"title": "旧桥规则", "content": text}]},
             })
 
@@ -226,3 +235,17 @@ class StoreDifferentialMachine(RuleBasedStateMachine):
 
 
 TestStoreDifferential = StoreDifferentialMachine.TestCase
+
+
+def test_failed_generation_commit_releases_lock_and_allows_abort() -> None:
+    machine = StoreDifferentialMachine()
+    try:
+        machine.begin_generate_prose()
+        machine.save_prose(req_id="*", version=1, expected_status="pending", non_empty=False)
+        machine.commit_generate_prose()
+        assert machine.captured is None
+        machine.abort_generate()
+        machine.begin_generate_prose()
+        machine.commit_generate_prose()
+    finally:
+        machine.teardown()
