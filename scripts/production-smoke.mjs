@@ -40,7 +40,7 @@ try {
   await new Promise(resolve => provider.listen(0, '127.0.0.1', resolve))
   const providerPort = provider.address().port
   // Foreign cwd proves both repository-root and compiled SKILL resource resolution.
-  child = spawn(process.execPath, [join(root, 'apps/server/dist/start.js')], {
+  child = spawn('uv', ['run', '--directory', join(root, 'apps/server-py'), 'python', '-m', 'agent4novel_server.main'], {
     cwd: folder, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, A4N_DATA_DIR: join(folder, 'data'), A4N_HOST: '127.0.0.1', A4N_PORT: '0', A4N_SEED_DEMO: '0',
       A4N_SERVE_WEB: '1', A4N_MODEL: 'kimi:kimi-k2.8-highspeed', KIMI_API_KEY: 'synthetic-local-test', DEEPSEEK_API_KEY: '',

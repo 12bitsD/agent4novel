@@ -47,8 +47,8 @@ async function submit(action, request) {
   await writeFile(requestFile, JSON.stringify(request))
   return cli([action, workId, '--file', requestFile])
 }
-const history = (runner = compose) => runner(['exec', '-T', 'app', 'node', '--input-type=module', '-e',
-  "import Database from 'better-sqlite3'; const db = new Database('/data/agent4novel.sqlite', {readonly:true}); console.log(JSON.stringify(db.prepare('SELECT * FROM artifacts ORDER BY rowid').all())); db.close();"], { json: true, quiet: true })
+const history = (runner = compose) => runner(['exec', '-T', 'app', 'python3', '-c',
+  "import sqlite3, json; db = sqlite3.connect('file:/data/agent4novel.sqlite?mode=ro', uri=True); db.row_factory = sqlite3.Row; print(json.dumps([dict(r) for r in db.execute('SELECT * FROM artifacts ORDER BY rowid').fetchall()])); db.close()"], { json: true, quiet: true })
 
 try {
   const config = await compose(['config', '--format', 'json'], { json: true, quiet: true })
@@ -65,8 +65,8 @@ try {
   assert.equal((await fetch(`${url}${asset}`)).status, 200)
   assert.equal((await fetch(`${url}/api/unknown`)).status, 404)
   assert.equal((await fetch(`${url}/.env.local`)).status, 404)
-  await compose(['exec', '-T', 'app', 'node', '--input-type=module', '-e',
-    "import assert from 'node:assert/strict'; import {existsSync,readdirSync} from 'node:fs'; assert.notEqual(process.getuid(),0); for(const path of ['/app/.env.local','/app/.git','/app/apps/server/src','/app/apps/server/test','/app/apps/server/node_modules/tsx']) assert.equal(existsSync(path),false,path); assert.deepEqual(readdirSync('/app/apps/server/dist/skills').sort(),['beat','caption','creative','outline','prose','setting']);"], { quiet: true })
+  await compose(['exec', '-T', 'app', 'python3', '-c',
+    "import os; assert os.getuid() != 0; paths = ['/app/.env.local', '/app/.git', '/app/apps/server', '/app/apps/server-py/tests']; assert all(not os.path.exists(p) for p in paths); assert sorted(os.listdir('/app/apps/server-py/src/agent4novel_server/skills')) == ['beat','caption','creative','outline','prose','setting']"], { quiet: true })
   assert.deepEqual(await cli(['list']), [])
   const smoke = await cli(['smoke', '--seed', '容器合成验收：雨夜发现线索，翌日走到旧桥。'])
   workId = smoke.workId
@@ -143,7 +143,9 @@ try {
     // The restore file exists only once its project has been used.
     await writeFile(restoreFile, JSON.stringify({ services: { app: { image: `${project}-app` } } }))
     try { await restored(['down', '--volumes'], { quiet: true }) }
-    finally { await compose(['down', '--volumes'], { quiet: true }) }
+    finally {
+      await compose(['down', '--volumes', '--rmi', 'local'], { quiet: true })
+    }
   }
   finally { await rm(folder, { recursive: true, force: true }) }
 }

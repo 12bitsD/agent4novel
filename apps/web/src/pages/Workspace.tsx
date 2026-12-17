@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { captionContentSchema, creativeContentSchema, outlineContentSchema, settingArtifactSchema, beatArtifactSchema, proseArtifactSchema } from '@agent4novel/contracts'
-import type { CaptionContent, CreativeContent, OutlineContent, WorkView, BeatVariantSelectionRequest } from '@agent4novel/contracts'
+import type { CaptionContent, CreativeContent, OutlineContent, WorkView, BeatVariantSelectionRequest, LlmTelemetry } from '@agent4novel/contracts'
 import { advance, getWork, startChapter, type StartChapterRequest } from '../api.js'
 import { chapterActions, chapterLabel } from '../chapter-view.js'
 import ReferenceMaterials from './ReferenceMaterials.js'
-import { btnPrimary, btnSecondary, cardStyle } from '../ui.js'
+import { btnCompactClass, btnPrimaryClass, btnSecondaryClass } from '../ui.js'
 import CreativePoster from './CreativePoster.js'
 import OutlineReview from './OutlineReview.js'
 import SettingReview from './SettingReview.js'
@@ -19,6 +19,10 @@ import { initProseReview, isProseDirty, reduceProseReview, type ProseReviewState
 import { postProseCommand } from '../prose-api.js'
 import AuthorConfigPanel from './AuthorConfigPanel.js'
 import WorkShell from '../WorkShell.js'
+import GenerationStatus from '../GenerationStatus.js'
+import ObservabilityPanel from '../ObservabilityPanel.js'
+import { explainFailure, summarizeTelemetry } from '../stability.js'
+import { useOptionalServiceStatus } from '../ServiceStatus.js'
 
 // Workspace 只渲染 server 读模型(workflowState/allowedActions 来自 GET /works/:id 同快照),
 // 不在前端重建状态机。当前章生成/重试走 advance，开始下一章走独立条件请求。
@@ -54,6 +58,9 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
   const [work, setWork] = useState<WorkView | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [generating, setGenerating] = useState(false)
+  const [generationStartedAt, setGenerationStartedAt] = useState(0)
+  const [recentTelemetry, setRecentTelemetry] = useState<LlmTelemetry[]>([])
+  const service = useOptionalServiceStatus()
   const [generationUncertain, setGenerationUncertain] = useState(false)
   const uncertainGeneration = useRef<{ kind: string; chapter?: number } | null>(null)
   const [generationStep, setGenerationStep] = useState<string | null>(null)
@@ -138,13 +145,17 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     try {
       const view = await getWork(workId)
       if (!mounted.current || sequence !== readSequence.current || view.id !== workId) return null
+      service?.reportHealthy()
       return acceptWork(view) ? view : null
     } catch {
-      if (mounted.current && sequence === readSequence.current) setError(uncertainGeneration.current
-        ? '生成结果尚未确认，读取作品失败，请重试核对。' : '读取作品失败，请重试。')
+      if (mounted.current && sequence === readSequence.current) {
+        service?.reportFailure()
+        setError(uncertainGeneration.current
+          ? '生成结果尚未确认，读取作品失败，请重试核对。' : '读取作品失败，请重试。')
+      }
       return null
     }
-  }, [workId, acceptWork])
+  }, [workId, acceptWork, service?.reportHealthy, service?.reportFailure])
 
   useEffect(() => {
     mounted.current = true
@@ -179,22 +190,33 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     }
     generationBusy.current = true
     setGenerationStep(stepId)
+    setGenerationStartedAt(Date.now())
     setError(null)
     setGenerating(true)
     try {
       const outcome = await advance(workId)
       if (!mounted.current) return
+      service?.reportHealthy()
+      if (outcome.telemetry.length > 0) setRecentTelemetry(outcome.telemetry)
       if (outcome.kind === 'failed' && (outcome.beatCommand?.writeOutcome === 'unknown' || outcome.proseCommand?.writeOutcome === 'unknown')) {
         markUnknown()
       } else if (outcome.kind === 'failed') {
-        setError(`生成失败(${outcome.code})${outcome.retryable ? ',可重试' : ''}${outcome.inputBudget ? `；完整输入 ${outcome.inputBudget.actualLength} / ${outcome.inputBudget.limit} 字符，未调用模型。请缩减输入或检查模型配置。` : ''}`)
+        const lastCall = outcome.telemetry.at(-1)
+        const explanation = explainFailure({
+          code: outcome.code,
+          retryable: outcome.retryable,
+          telemetryError: lastCall?.error,
+          finishReason: lastCall?.finishReason,
+          ...(outcome.inputBudget ? { inputBudget: outcome.inputBudget } : {}),
+        })
+        setError(`${explanation.headline}：${explanation.detail}${explanation.action}（错误码：${explanation.code}）`)
       }
       await refresh()
     } catch (error) {
       if (mounted.current) {
         const status = (error as { status?: number }).status
         if (status !== undefined && status >= 400 && status < 500) setError('本次生成请求被拒绝，请核对作品后重试。')
-        else markUnknown()
+        else { service?.reportFailure(); markUnknown() }
         await refresh()
       }
     } finally {
@@ -380,11 +402,16 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
     try {
       const outcome = await startChapter(workId, request)
       if (!mounted.current) return
+      service?.reportHealthy()
+      if (outcome.telemetry.length > 0) setRecentTelemetry(outcome.telemetry)
       const unknown = outcome.kind === 'failed' && (startUncertain || outcome.beatCommand?.writeOutcome === 'unknown')
       setStartUncertain(unknown)
       if (!unknown) frozenStart.current = null
       if (unknown) setError('开始下一章的结果尚未确认。可核对服务器，或重试同一份开始请求。')
-      else if (outcome.kind === 'failed') setError(`下一章生成失败（${outcome.code}）${outcome.retryable ? '，可重试。' : '，请核对作品后重试。'}`)
+      else if (outcome.kind === 'failed') {
+        const explanation = explainFailure({ code: outcome.code, retryable: outcome.retryable })
+        setError(`${explanation.headline}：${explanation.detail}${explanation.action}（错误码：${explanation.code}）`)
+      }
       const view = await refresh()
       openStartedChapter(view, request.chapter)
     } catch (error) {
@@ -464,7 +491,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       <button
         disabled={navigationLocked}
         onClick={() => { if (materialGuardRef.current.creative.locked || materialGuardRef.current.outline.locked) return; if (dirty || materialGuardRef.current.creative.dirty || materialGuardRef.current.outline.dirty) setLeaving(true); else if (!navigated.current) { navigated.current = true; onBack() } }}
-        style={{ ...btnSecondary, padding: '4px 10px', minHeight: 'var(--compact-control-height)', fontSize: 13, marginBottom: 16 }}
+        className={btnCompactClass} style={{ marginBottom: 16 }}
       >
         ← 返回书架
       </button>
@@ -475,7 +502,7 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
         <nav aria-label="章节目录" className="chapter-directory">
         <div className="setting-actions">{work.chapters.map(item => <button type="button" key={item.chapter}
           data-chapter={item.chapter} aria-current={item.chapter === chapter ? 'page' : undefined}
-          disabled={navigationLocked} onClick={() => chooseChapter(item.chapter)} style={btnSecondary}>
+          disabled={navigationLocked} onClick={() => chooseChapter(item.chapter)}>
           <span className="chapter-label">{chapterLabel(item.chapter)} · {item.title}</span>
           <span className="chapter-status">{item.proseStatus === 'approved' ? '已通过' : item.proseStatus === 'pending' ? '正文待通过' : item.beatStatus === 'pending' ? '章纲待通过' : '待生成正文'}
           {item.chapter === work.currentChapter ? '（当前章）' : ''}{item.needsContinuityReview ? ' · 待检查衔接' : ''}</span>
@@ -489,22 +516,22 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       {work && !showPoster && !showOutline && !showSetting && !showBeat && !showProse && <div className="stage-heading"><span className="eyebrow">{showBeat ? `${chapterLabel(chapter)} · 章纲` : showSetting ? '全书 · 设定' : showOutline ? '全书 · 大纲' : showPoster ? '全书 · 创意稿' : '创作起点'}</span><span className="stage-state">{generating ? '正在生成' : isCurrentChapter ? '当前创作' : '历史阅读'}</span></div>}
       {chapterSummary?.needsContinuityReview && <p className="setting-notice" role="status">前章正文已修改，请检查本章衔接。后续章节已保留，不会自动重写。</p>}
       {error && <p className="setting-notice" role="alert">{error}</p>}
-      {error && <button type="button" style={btnSecondary} onClick={() => void (startUncertain ? confirmStart() : refresh())}>刷新作品</button>}
+      {error && <button type="button" className={btnSecondaryClass} onClick={() => void (startUncertain ? confirmStart() : refresh())}>刷新作品</button>}
 
       {work && !showPoster && !showOutline && !showSetting && !showBeat && !showProse && (
-        <section style={{ ...cardStyle, marginBottom: 16, background: 'var(--bg-sunken)' }}>
+        <section className="card card-sunken" style={{ marginBottom: 16 }}>
           <strong style={{ color: 'var(--ink-2)' }}>脑洞（seed）</strong>
           <p style={{ whiteSpace: 'pre-wrap' }}>{work.seed}</p>
         </section>
       )}
 
       {isCurrentChapter && (state === 'ready-to-generate' || state === 'failed') && work?.allowedActions.includes('generate') && (
-        <button onClick={() => void generate()} disabled={generating || generationUncertain || retainLegacy} style={btnPrimary}>
+        <button onClick={() => void generate()} disabled={generating || generationUncertain || retainLegacy} className={btnPrimaryClass}>
           {state === 'failed' ? `重试生成${stepLabel}` : `生成${stepLabel}`}
         </button>
       )}
       {state === 'generating' && (
-        <p style={{ color: 'var(--ink-2)' }}>正在生成{stepLabel}……</p>
+        <GenerationStatus label={stepLabel} startedAt={generationStartedAt} previous={summarizeTelemetry(recentTelemetry)} />
       )}
 
       {showPoster && creativeArtifact && (
@@ -546,9 +573,9 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       {showProse && prose && <ProseReview title={beat?.baseline.content.title ?? chapterLabel(chapter)} state={prose} onAction={proseAction}
         contextLabel={starting || generating ? '正在生成' : isCurrentChapter ? '当前创作' : '历史阅读'}
         primaryAction={(actions.includes('start-next-chapter') || startUncertain || actions.includes('regenerate-chapter') || actions.includes('regenerate-chapter-prose')) && <div className="prose-next-action">
-          {actions.includes('regenerate-chapter') && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
-          {actions.includes('regenerate-chapter-prose') && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
-          {(actions.includes('start-next-chapter') || startUncertain) && <button type="button" style={btnPrimary} disabled={starting || generating || isProseDirty(prose) || badExampleGuard.dirty || configGuard.dirty || configGuard.locked} onClick={() => void beginNextChapter()}>
+          {actions.includes('regenerate-chapter') && <button type="button" className={btnSecondaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterBeatRegeneration()}>重生本章章纲</button>}
+          {actions.includes('regenerate-chapter-prose') && <button type="button" className={btnSecondaryClass} disabled={starting || generating || isProseDirty(prose)} onClick={() => void runChapterProseRegeneration()}>重生本章正文</button>}
+          {(actions.includes('start-next-chapter') || startUncertain) && <button type="button" className={btnPrimaryClass} disabled={starting || generating || isProseDirty(prose) || badExampleGuard.dirty || configGuard.dirty || configGuard.locked} onClick={() => void beginNextChapter()}>
             {starting ? '正在生成下一章章纲…' : startUncertain ? '重试开始下一章' : '开始下一章'}
           </button>}
           <p className="setting-muted prose-action-hint">{(actions.includes('start-next-chapter') || startUncertain) ? '先生成下一章章纲。' : ''}{(actions.includes('regenerate-chapter') || actions.includes('regenerate-chapter-prose')) ? '章节重生不会自动修改后续章节；新章纲和新正文仍需分别通过。' : ''}{isProseDirty(prose) ? '请先保存并确认本章修改。' : ''}{badExampleGuard.dirty ? '请先标记坏例或清除选段和备注。' : ''}{configGuard.dirty || configGuard.locked ? '请先保存配置、加载服务器配置或核对原请求。' : ''}</p>
@@ -560,10 +587,11 @@ function WorkSession({ workId, onBack, requestedChapter, onSelectChapter, onReso
       </section>
       <aside className="work-inspector" aria-label="创作辅助">
       {work && <section className="config-section"><h2 className="section-heading">创作设置</h2><p className="setting-muted">配置保存后用于新的生成。现有内容不会自动改写。</p>
-        <button type="button" style={btnSecondary} aria-expanded={configExpanded} aria-controls="author-config-content" onClick={() => { setConfigOpen(true); setConfigExpanded(value => !value) }}>Agent 配置</button>
+        <button type="button" className={btnSecondaryClass} aria-expanded={configExpanded} aria-controls="author-config-content" onClick={() => { setConfigOpen(true); setConfigExpanded(value => !value) }}>Agent 配置</button>
         {configOpen && <div id="author-config-content" hidden={!configExpanded}><AuthorConfigPanel workId={workId} onGuard={updateConfigGuard} /></div>}
         {!configExpanded && (configGuard.dirty || configGuard.locked) && <p className="setting-notice" role="status">配置{configGuard.locked ? '结果尚未确认' : '有未保存的修改'}。请展开处理。</p>}
       </section>}
+      {work && <ObservabilityPanel workId={workId} inlineTelemetry={recentTelemetry} />}
       {work && <ReferenceMaterials key={chapter} work={work} chapter={chapter} hiddenKinds={[
         ...(!showPoster && !showOutline && !showSetting && !showBeat && !showProse ? ['seed'] : []),
         ...(showPoster ? ['creative', 'caption'] : []), ...(showOutline ? ['outline'] : []), ...(showSetting ? ['setting'] : []), ...(showBeat ? ['beat'] : []),

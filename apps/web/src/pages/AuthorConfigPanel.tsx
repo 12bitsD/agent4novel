@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { authorConfigDocumentSchema, authorConfigLimits, authorStepIds,
   type AuthorConfigDocument, type AuthorConfigSave, type AuthorConfigView, type AgentFileUpload, type AuthorStepId } from '@agent4novel/contracts'
 import { getAgentFile, getAuthorConfig, saveAuthorConfig, uploadAgentFile } from '../api.js'
-import { btnPrimary, btnSecondary, fieldStyle } from '../ui.js'
+import { btnPrimaryClass, btnSecondaryClass, fieldClass } from '../ui.js'
 
 type Frozen = { kind: 'save'; request: AuthorConfigSave } | { kind: 'upload'; request: AgentFileUpload }
 type Guard = { dirty: boolean; locked: boolean }
@@ -96,11 +96,11 @@ export default function AuthorConfigPanel({ workId, onGuard }: { workId: string;
     const prefix = target === 'defaults' ? '作品默认' : stepNames[target]
     return <fieldset disabled={locked} className="config-fieldset">
       <div className="config-fields">
-      <label className="config-field">{prefix}模型 <select style={fieldStyle} aria-label={`${prefix}模型`} value={c.model ?? ''} onChange={e => change(target, 'model', e.target.value || undefined)}>
+      <label className="config-field">{prefix}模型 <select className={fieldClass} aria-label={`${prefix}模型`} value={c.model ?? ''} onChange={e => change(target, 'model', e.target.value || undefined)}>
         <option value="">{target === 'defaults' ? '跟随启动配置' : '继承作品默认'}</option>
         <option value="deepseek:deepseek-chat">DeepSeek Chat</option><option value="deepseek:deepseek-reasoner">DeepSeek Reasoner</option><option value="longcat:LongCat-2.0">LongCat 2.0</option><option value="kimi:kimi-k2.8-highspeed">Kimi K2.8 Highspeed</option>
       </select></label>
-      <label className="config-field">Prompt <select style={fieldStyle} aria-label={`${prefix}Prompt`} value={c.systemPromptRef === null ? '__none' : c.systemPromptRef ?? ''} onChange={e => change(target, 'systemPromptRef', e.target.value === '__none' ? null : e.target.value || undefined)}>
+      <label className="config-field">Prompt <select className={fieldClass} aria-label={`${prefix}Prompt`} value={c.systemPromptRef === null ? '__none' : c.systemPromptRef ?? ''} onChange={e => change(target, 'systemPromptRef', e.target.value === '__none' ? null : e.target.value || undefined)}>
         <option value="">{target === 'defaults' ? '内置任务指导' : '继承作品默认'}</option><option value="__none">仅内置任务指导</option>
         {view.files.filter(f => f.kind === 'prompt').map(file => <option key={file.id} value={file.id}>{file.name} · {file.sha256.slice(0, 8)}</option>)}
       </select></label>
@@ -114,15 +114,15 @@ export default function AuthorConfigPanel({ workId, onGuard }: { workId: string;
         }} />{file.name} · {file.description}
       </label>)}
       <div className="setting-actions">
-      <button type="button" style={btnSecondary} onClick={() => change(target, 'skills', undefined)}>继承 Skill</button>
-      <button type="button" style={btnSecondary} onClick={() => change(target, 'skills', [])}>清空 Skill</button>
+      <button type="button" className={btnSecondaryClass} onClick={() => change(target, 'skills', undefined)}>继承 Skill</button>
+      <button type="button" className={btnSecondaryClass} onClick={() => change(target, 'skills', [])}>清空 Skill</button>
       </div>
       </div>
-      <div className="config-number-row"><label className="config-field">Thinking <select style={fieldStyle} aria-label={`${prefix}Thinking`} value={c.thinking ?? ''} onChange={e => change(target, 'thinking', e.target.value || undefined)}>
+      <div className="config-number-row"><label className="config-field">Thinking <select className={fieldClass} aria-label={`${prefix}Thinking`} value={c.thinking ?? ''} onChange={e => change(target, 'thinking', e.target.value || undefined)}>
         <option value="">继承</option><option value="disabled">关闭（LongCat）</option><option value="enabled">开启（LongCat）</option>
       </select></label>{(['temperature', 'topP', 'directionCount'] as const).map(key => <label key={key} className="config-field">{key}
         <input aria-label={`${prefix}${key}`} type="number" min={key === 'directionCount' ? 1 : 0} max={key === 'directionCount' ? 3 : 1} step={key === 'directionCount' ? 1 : 0.05}
-          value={c[key] ?? ''} onChange={e => change(target, key, e.target.value === '' ? undefined : Number(e.target.value))} style={fieldStyle} />
+          value={c[key] ?? ''} onChange={e => change(target, key, e.target.value === '' ? undefined : Number(e.target.value))} className={fieldClass} />
       </label>)}</div>
     </fieldset>
   }
@@ -131,14 +131,14 @@ export default function AuthorConfigPanel({ workId, onGuard }: { workId: string;
     {view && <p className="config-status">配置版本 {view.revision} · {dirty ? '未保存的修改或请求待确认' : '已保存'} · {view.effective[0]?.executionMode === 'demo' ? '演示模式，使用 FakeStep' : '真实模型'}</p>}
     {error && <p className="setting-notice" role="alert">{error}</p>}
     <div className="setting-actions">
-    <button type="button" style={btnSecondary} disabled={busy} onClick={() => void refresh()}>刷新配置</button>
-    {!frozen && dirty && <button type="button" style={btnSecondary} disabled={busy} onClick={() => void refresh(true)}>加载服务器配置</button>}
-    {frozen && <button type="button" style={btnPrimary} disabled={busy} onClick={() => void run(frozen)}>重试原请求</button>}
+    <button type="button" className={btnSecondaryClass} disabled={busy} onClick={() => void refresh()}>刷新配置</button>
+    {!frozen && dirty && <button type="button" className={btnSecondaryClass} disabled={busy} onClick={() => void refresh(true)}>加载服务器配置</button>}
+    {frozen && <button type="button" className={btnPrimaryClass} disabled={busy} onClick={() => void run(frozen)}>重试原请求</button>}
     </div>
     {draft && <>
       <fieldset disabled={locked} className="config-fieldset config-preferences">{(['style', 'genre', 'payoff'] as const).map((key, index) => <label key={key} className="config-field">
         {['文风', '题材', '爽点偏好'][index]} <input aria-label={['文风', '题材', '爽点偏好'][index]} list={`author-${workId}-${key}`} maxLength={500} value={draft.preferences[key] ?? ''}
-          onInput={e => { const value = e.currentTarget.value; setDraft(old => old && { ...old, preferences: { ...old.preferences, [key]: value } }) }} style={fieldStyle} />
+          onInput={e => { const value = e.currentTarget.value; setDraft(old => old && { ...old, preferences: { ...old.preferences, [key]: value } }) }} className={fieldClass} />
         <datalist id={`author-${workId}-${key}`}>{(key === 'style' ? ['简洁自然', '轻松幽默', '紧张利落'] : key === 'genre' ? ['玄幻', '都市', '悬疑'] : ['成长突破', '智斗反转', '逆境翻盘']).map(value => <option key={value} value={value} />)}</datalist>
       </label>)}</fieldset>
       <p className="setting-muted">文风→正文；题材→创意稿/大纲/设定/章纲/正文；爽点→创意稿/大纲/章纲/正文。</p>
@@ -146,23 +146,23 @@ export default function AuthorConfigPanel({ workId, onGuard }: { workId: string;
         {authorStepIds.map(id => <details className="config-disclosure" key={id}><summary>{stepNames[id]}</summary>{controls(id)}</details>)}
         <p className="setting-muted">Tools 未启用。上传 Skill 只作提示文本，不执行脚本或读取链接/附件。内置输出契约始终有效。</p>
       </details>
-      <div className="setting-actions config-save"><button type="button" style={btnPrimary} disabled={locked} onClick={save}>{busy ? '正在确认配置…' : '保存配置'}</button></div>
+      <div className="setting-actions config-save"><button type="button" className={btnPrimaryClass} disabled={locked} onClick={save}>{busy ? '正在确认配置…' : '保存配置'}</button></div>
       <details className="config-disclosure"><summary>上传 Prompt / Skill</summary>
-        <fieldset disabled={locked} className="config-fieldset"><label className="config-field">作者写作指导<textarea aria-label="作者写作指导" rows={6} value={promptText} maxLength={authorConfigLimits.fileBytes} onChange={e => setPromptText(e.target.value)} style={fieldStyle} /></label>
-          <button type="button" style={btnSecondary} disabled={!promptText.trim()} onClick={() => void run({ kind: 'upload', request: { requestId: crypto.randomUUID(), kind: 'prompt', text: promptText } })}>上传 Prompt</button>
+        <fieldset disabled={locked} className="config-fieldset"><label className="config-field">作者写作指导<textarea aria-label="作者写作指导" rows={6} value={promptText} maxLength={authorConfigLimits.fileBytes} onChange={e => setPromptText(e.target.value)} className={fieldClass} /></label>
+          <button type="button" className={btnSecondaryClass} disabled={!promptText.trim()} onClick={() => void run({ kind: 'upload', request: { requestId: crypto.randomUUID(), kind: 'prompt', text: promptText } })}>上传 Prompt</button>
           <label className="config-field config-upload">上传 SKILL.md <input type="file" accept=".md,text/markdown" onChange={async e => {
             const file = e.target.files?.[0]; if (!file) return
             try { if (file.size > authorConfigLimits.fileBytes) throw new Error(); const text = new TextDecoder('utf-8', { fatal: true }).decode(await file.arrayBuffer()); if (active.current) setSkillText(text) }
             catch { if (active.current) setError('Skill 文件必须是32KiB以内的有效UTF-8。') }
           }} /></label>
-          {skillText && <><pre className="config-preview">{skillText}</pre><button type="button" style={btnSecondary} onClick={() => void run({ kind: 'upload', request: { requestId: crypto.randomUUID(), kind: 'skill', text: skillText } })}>确认上传 Skill</button></>}
+          {skillText && <><pre className="config-preview">{skillText}</pre><button type="button" className={btnSecondaryClass} onClick={() => void run({ kind: 'upload', request: { requestId: crypto.randomUUID(), kind: 'skill', text: skillText } })}>确认上传 Skill</button></>}
         </fieldset>
         <p className="setting-muted">上传成功后还需保存配置；文件是不可变版本，新上传不会改旧操作。</p>
       </details>
     </>}
     {view && <details className="config-disclosure"><summary>查看实际配置和版本文件</summary>
       {view.effective.map(step => <p className="config-effective" key={step.id}>{stepNames[step.id]}：{step.model}（{step.provider}，{step.configured ? '已配置' : '未配置'}） · {JSON.stringify(step.generation)} · 偏好 {JSON.stringify(step.appliedPreferences)} · Prompt {step.systemPrompt?.sha256.slice(0, 12) ?? '内置'} · Skills {step.skills.map(s => `${s.name}:${s.sha256.slice(0, 12)}`).join(', ') || '无'} · Tools 未启用</p>)}
-      {view.files.map(file => <p className="config-file" key={file.id}>{file.kind} {file.name} · {file.sha256.slice(0, 12)} <button type="button" style={btnSecondary} onClick={async () => {
+      {view.files.map(file => <p className="config-file" key={file.id}>{file.kind} {file.name} · {file.sha256.slice(0, 12)} <button type="button" className={btnSecondaryClass} onClick={async () => {
         try { const result = await getAgentFile(workId, file.id); if (active.current) setPreview(result.text) }
         catch { if (active.current) setError('读取版本文件失败。') }
       }}>查看文件</button></p>)}

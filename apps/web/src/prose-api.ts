@@ -1,11 +1,14 @@
 import type { ProseSubmission } from '@agent4novel/contracts'
 import { withDeadline } from './request-deadline.js'
+import { encodedParam, readJson, rpcClient, rpcOptions } from './rpc-client.js'
 export async function postProseCommand(workId: string, submission: ProseSubmission): Promise<{ status: number; body: unknown }> {
   const operation = submission.operation === 'approve-prose' ? 'approve' : submission.operation === 'save-prose' ? 'save' : 'regenerate'
   return withDeadline(operation === 'regenerate' ? 920_000 : 30_000, async signal => {
-    const response = await fetch(`/api/works/${encodeURIComponent(workId)}/artifacts/prose/${operation}`, {
-      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(submission.request), signal,
-    })
-    return { status: response.status, body: await response.json() }
+    const response = submission.operation === 'approve-prose'
+      ? await rpcClient.api.works[':id'].artifacts.prose.approve.$post({ param: { id: encodedParam(workId) }, json: submission.request }, rpcOptions(signal))
+      : submission.operation === 'save-prose'
+        ? await rpcClient.api.works[':id'].artifacts.prose.save.$post({ param: { id: encodedParam(workId) }, json: submission.request }, rpcOptions(signal))
+        : await rpcClient.api.works[':id'].artifacts.prose.regenerate.$post({ param: { id: encodedParam(workId) }, json: submission.request }, rpcOptions(signal))
+    return { status: response.status, body: await readJson(response) }
   })
 }

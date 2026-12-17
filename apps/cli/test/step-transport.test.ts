@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readFileSync, readdirSync, statSync, symlinkSync, realpathSync, existsSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { fileURLToPath } from 'node:url'
 import { cliBin as bin, cliTestEnv } from './cli-process.js'
 import {
   stepExperimentRecordInputSchema, stepExperimentRecordInvocationSchema,
@@ -31,52 +31,62 @@ async function invoke(args: string[], providerUrl: string, env: NodeJS.ProcessEn
 }
 
 function makeWorkerControl(directory: string, mode: 'crash-after-fetch' | 'malformed' | 'mismatched', recordDir: string) {
-  const fixture = join(directory, `${mode}-fixture.mjs`)
+  const fixture = join(directory, `${mode}-fixture.py`)
   const observation = join(directory, `${mode}-observation.json`)
   const workerLog = join(directory, `${mode}-workers.log`)
+  const serverPyDir = fileURLToPath(new URL('../../server-py', import.meta.url))
   writeFileSync(fixture, `
-import { appendFileSync, existsSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
-const mode = ${JSON.stringify(mode)}
-const recordDir = ${JSON.stringify(recordDir)}
-const observation = ${JSON.stringify(observation)}
-const workerLog = ${JSON.stringify(workerLog)}
-if (process.argv[1]?.endsWith('step-lab-main.ts')) {
-  appendFileSync(workerLog, String(process.pid) + '\\n')
-  if (mode === 'crash-after-fetch') {
-    const originalFetch = globalThis.fetch.bind(globalThis)
-    globalThis.fetch = async (...args) => {
-      const response = await originalFetch(...args)
-      await response.arrayBuffer()
-      writeFileSync(observation, JSON.stringify({
-        invocation: readFileSync(join(recordDir, 'invocation.json'), 'utf8'),
-        meta: readFileSync(join(recordDir, 'meta.json'), 'utf8'),
-        resultExists: existsSync(join(recordDir, 'result.json')),
-      }))
-      process.exit(23)
-    }
-  } else {
-    const originalWrite = process.stdout.write.bind(process.stdout)
-    process.stdout.write = (...args) => {
-      const chunk = args[0]
-      const text = Buffer.isBuffer(chunk) ? chunk.toString('utf8') : String(chunk)
-      let response
-      try { response = JSON.parse(text) } catch { return originalWrite(...args) }
-      const files = {}
-      for (const name of readdirSync(recordDir).sort()) files[name] = readFileSync(join(recordDir, name)).toString('base64')
-      let output = '{"kind":'
-      if (mode === 'mismatched') {
-        response = { ...response, stepId: 'prose', content: { text: '合法但错误关联的合成正文。' } }
-        output = JSON.stringify(response) + '\\n'
-      }
-      writeFileSync(observation, JSON.stringify({ files, response: mode === 'mismatched' ? response : null }))
-      args[0] = output
-      return originalWrite(...args)
-    }
-  }
-}
+import asyncio, base64, http.client, json, os, sys
+import httpx
+import agent4novel_server.runner as runner
+from agent4novel_server.llm import ModelRuntime
+
+mode = ${JSON.stringify(mode)}
+record_dir = ${JSON.stringify(recordDir)}
+observation = ${JSON.stringify(observation)}
+worker_log = ${JSON.stringify(workerLog)}
+
+request = json.loads(sys.stdin.buffer.read().decode('utf-8'))
+with open(worker_log, 'a') as log:
+    log.write(str(os.getpid()) + '\\n')
+
+if mode == 'crash-after-fetch':
+    class CrashTransport(httpx.AsyncBaseTransport):
+        async def handle_async_request(self, req):
+            from urllib.parse import urlparse
+            parsed = urlparse(str(req.url))
+            conn = http.client.HTTPConnection(parsed.hostname, parsed.port)
+            conn.request(req.method, parsed.path, body=req.content, headers=dict(req.headers))
+            res = conn.getresponse()
+            res.read()
+            with open(observation, 'w') as out:
+                json.dump({
+                    'invocation': open(os.path.join(record_dir, 'invocation.json')).read(),
+                    'meta': open(os.path.join(record_dir, 'meta.json')).read(),
+                    'resultExists': os.path.exists(os.path.join(record_dir, 'result.json')),
+                }, out)
+            os._exit(23)
+
+    original_init = ModelRuntime.__init__
+    def patched_init(self, env, *, transport=None):
+        original_init(self, env, transport=CrashTransport())
+    ModelRuntime.__init__ = patched_init
+    asyncio.run(runner.run_isolated_step(request))
+else:
+    runner._redirect_logs_to_stderr()
+    response = asyncio.run(runner.run_isolated_step(request))
+    files = {name: base64.b64encode(open(os.path.join(record_dir, name), 'rb').read()).decode() for name in sorted(os.listdir(record_dir))}
+    output = '{"kind":'
+    observed_response = None
+    if mode == 'mismatched':
+        observed_response = {**response, 'stepId': 'prose', 'content': {'text': '合法但错误关联的合成正文。'}}
+        output = json.dumps(observed_response, ensure_ascii=False) + '\\n'
+    with open(observation, 'w') as out:
+        json.dump({'files': files, 'response': observed_response}, out)
+    sys.stdout.write(output)
+    sys.stdout.flush()
 `)
-  return { observation, workerLog, env: { NODE_OPTIONS: `--import=${pathToFileURL(fixture).href}` } }
+  return { observation, workerLog, env: { A4N_STEP_WORKER: JSON.stringify(['uv', 'run', '--directory', serverPyDir, 'python', fixture]) } }
 }
 
 async function startSyntheticCaptionProvider() {

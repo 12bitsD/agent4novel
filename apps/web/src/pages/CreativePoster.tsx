@@ -18,7 +18,7 @@ import {
   switchTab,
 } from '../creative-compare.js'
 import type { CompareState } from '../creative-compare.js'
-import { btnPrimary, btnSecondary, cardStyle, chipStyle, fieldStyle, tabStyle } from '../ui.js'
+import { btnCompactClass, btnPrimaryClass, btnSecondaryClass, cardClass, chipClass, fieldClass, tabClass } from '../ui.js'
 
 // —— 小编辑器(全走本地缓存,不直达 server)——
 
@@ -37,7 +37,7 @@ function StringChipsEditor({
     return (
       <span>
         {items.map((t, i) => (
-          <span key={i} style={{ ...chipStyle('accent'), marginRight: 6 }}>{t}</span>
+          <span key={i} className={chipClass} style={{ marginRight: 6 }}>{t}</span>
         ))}
       </span>
     )
@@ -50,10 +50,11 @@ function StringChipsEditor({
           aria-label={`${label} ${i + 1}`}
           value={t}
           onChange={(e) => onChange(items.map((x, j) => (j === i ? e.target.value : x)))}
-          style={{ ...fieldStyle, width: 120, display: 'inline-block', marginRight: 6, padding: '2px 8px' }}
+          className={fieldClass}
+          style={{ width: 120, display: 'inline-block', marginRight: 6, padding: '2px 8px', minHeight: 'var(--compact-control-height)' }}
         />
       ))}
-      <button aria-label={`添加${label}`} onClick={() => onChange([...items, ''])} style={{ ...btnSecondary, padding: '2px 10px', fontSize: 13 }}>
+      <button aria-label={`添加${label}`} onClick={() => onChange([...items, ''])} className={btnCompactClass}>
         ＋
       </button>
     </span>
@@ -75,7 +76,7 @@ function HintListEditor({
     return (
       <div className="hint-grid">
         {items.map((it, i) => (
-          <div key={i} style={{ ...cardStyle, padding: 14 }}>
+          <div key={i} className={cardClass} style={{ padding: 14 }}>
             <strong style={{ fontSize: 13 }}>{it.title}</strong>
             <p style={{ margin: '4px 0 0', fontSize: 13, color: 'var(--ink-2)' }}>{it.content}</p>
           </div>
@@ -94,7 +95,7 @@ function HintListEditor({
             onChange={(e) =>
               onChange(items.map((x, j) => (j === i ? { ...x, title: e.target.value } : x)))
             }
-            style={fieldStyle}
+            className={fieldClass}
           />
           <textarea
             aria-label={`${label} ${i + 1} 内容`}
@@ -104,12 +105,12 @@ function HintListEditor({
             onChange={(e) =>
               onChange(items.map((x, j) => (j === i ? { ...x, content: e.target.value } : x)))
             }
-            style={fieldStyle}
+            className={fieldClass}
           />
           <button
             aria-label={`删除${label} ${i + 1}`}
             onClick={() => onChange(items.filter((_, j) => j !== i))}
-            style={{ ...btnSecondary, padding: '2px 10px', fontSize: 13 }}
+            className={btnCompactClass}
           >
             删
           </button>
@@ -117,7 +118,8 @@ function HintListEditor({
       ))}
       <button
         onClick={() => onChange([...items, { title: '', content: '' }])}
-        style={{ ...btnSecondary, padding: '2px 10px', fontSize: 13, marginTop: 8 }}
+        className={btnCompactClass}
+        style={{ marginTop: 8 }}
       >
         ＋添加
       </button>
@@ -323,7 +325,7 @@ export default function CreativePoster({
             <button
               onClick={doSave}
               disabled={s.saving || s.selecting || regenerating}
-              style={btnSecondary}
+              className={btnSecondaryClass}
             >
               {s.saving ? '保存中……' : '保存全部方向'}
             </button>
@@ -331,14 +333,14 @@ export default function CreativePoster({
           <button
             onClick={() => void doRegenerate()}
             disabled={s.saving || s.selecting || regenerating}
-            style={btnSecondary}
+            className={btnSecondaryClass}
           >
             {regenerating ? '生成中……' : '重新生成创意稿'}
           </button>
           <button
             onClick={() => setSelectCandidate(s)}
             disabled={s.saving || s.selecting || regenerating}
-            style={btnPrimary}
+            className={btnPrimaryClass}
           >
             {s.selecting ? '选定中……' : `就按「${pack.title}」这个方向写 →`}
           </button>
@@ -353,7 +355,7 @@ export default function CreativePoster({
               aria-pressed={active}
               disabled={locked || externalReadonlyDraft}
               onClick={() => setS((cur) => switchTab(cur, p.directionId))}
-              style={tabStyle(active)}
+              className={tabClass}
             >
               {s.drafts[p.directionId]?.title || p.title}
             </button>
@@ -381,7 +383,7 @@ export default function CreativePoster({
             onChange={(event) => setInstructions(event.target.value)}
             placeholder="告诉模型这次想换一个方向，或补充必须保留的想法（最多 4000 字）"
             disabled={locked}
-            style={fieldStyle}
+            className={fieldClass}
           />
           <p className="setting-muted" role="status">{instructions.length}/4000；再生会追加新的 pending 创意稿，不会自动选定。</p>
         </section>
@@ -398,7 +400,8 @@ export default function CreativePoster({
             aria-label="方向标题"
             value={pack.title}
             onChange={(e) => setS((cur) => editActive(cur, { title: e.target.value }))}
-            style={{ ...fieldStyle, fontSize: 22, fontWeight: 700, marginBottom: 8 }}
+            className={fieldClass}
+            style={{ fontSize: 22, fontWeight: 700, marginBottom: 8 }}
           />
         )}
 
@@ -411,7 +414,8 @@ export default function CreativePoster({
             rows={2}
             value={pack.hook}
             onChange={(e) => setS((cur) => editActive(cur, { hook: e.target.value }))}
-            style={{ ...fieldStyle, fontSize: 16 }}
+            className={fieldClass}
+            style={{ fontSize: 16 }}
           />
         )}
 
@@ -432,7 +436,7 @@ export default function CreativePoster({
             rows={5}
             value={pack.synopsis}
             onChange={(e) => setS((cur) => editActive(cur, { synopsis: e.target.value }))}
-            style={fieldStyle}
+            className={fieldClass}
           />
         )}
 
@@ -476,12 +480,12 @@ export default function CreativePoster({
           <button
             onClick={() => setCaptionOpen((v) => !v)}
             aria-expanded={captionOpen}
-            style={{ ...btnSecondary, padding: '6px 14px', fontSize: 13 }}
+            className={btnCompactClass}
           >
             {captionOpen ? '▾' : '▸'} 素材理解(提炼稿)
           </button>
           {captionOpen && (
-            <div style={{ ...cardStyle, marginTop: 8, background: 'var(--bg-sunken)' }}>
+            <div className="card card-sunken" style={{ marginTop: 8 }}>
               <p style={{ margin: 0, fontSize: 13, color: 'var(--ink-2)' }}>
                 输入阶段:{caption.inputStage}
               </p>
@@ -502,10 +506,10 @@ export default function CreativePoster({
       )}
 
       {(unconfirmed || s.conflict || externalReadonlyDraft) && <section className="setting-recovery" aria-label="操作结果核对">
-        <button type="button" style={btnSecondary} disabled={checking} onClick={() => void readCurrent()}>核对服务器内容</button>
+        <button type="button" className={btnSecondaryClass} disabled={checking} onClick={() => void readCurrent()}>核对服务器内容</button>
         {remote && <><p role="status">服务器当前版本 v{remote.version}，这是当前状态观察，不是原操作回执。</p>
           <details><summary>查看服务器材料</summary>{creativeContentSchema.parse(remote.content).directions.map(item => <div key={item.directionId}><h3>{item.title}</h3><p>{item.synopsis}</p></div>)}</details>
-          <button type="button" style={btnSecondary} onClick={() => setLoadCandidate(remote)}>载入服务器内容</button></>}
+          <button type="button" className={btnSecondaryClass} onClick={() => setLoadCandidate(remote)}>载入服务器内容</button></>}
       </section>}
       {loadCandidate && <ConfirmDialog title="载入服务器内容？" description="载入会放弃本页编辑，采用服务器当前版本。已经发出的操作可能继续处理，此操作不会撤销它。" cancelLabel="继续编辑" confirmLabel="放弃本页并载入" onCancel={() => setLoadCandidate(null)} onConfirm={() => {
         operationSequence.current++; commandBusy.current = false; frozenOperation.current = null

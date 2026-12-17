@@ -4,7 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./openapi": "./src/openapi.ts",
+    "./openapi.json": "./openapi.json",
+    "./generated/api": "./src/generated/api.ts"
   },
   "scripts": {
     "test": "vitest run",
@@ -14,6 +17,7 @@
     "zod": "^3.24.0"
   },
   "devDependencies": {
+    "fast-check": "^4.11.0",
     "typescript": "^5.7.0",
     "vitest": "^3.0.0"
   }

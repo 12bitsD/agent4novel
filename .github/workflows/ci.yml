@@ -22,6 +22,10 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: 0.13.10
+          python-version: '3.13'
       - uses: pnpm/action-setup@f40ffcd9367d9f12939873eb1018b921a783ffaa # v4
         with:
           version: 12.5.1
@@ -29,10 +33,12 @@ jobs:
         with:
           node-version-file: .node-version
           cache: pnpm
+      - run: uv sync --directory apps/server-py --frozen
       - run: pnpm install --frozen-lockfile
       - run: pnpm test
       - run: pnpm typecheck
       - run: pnpm build
+      - run: pnpm lint
       - run: node scripts/production-smoke.mjs
   container:
     runs-on: ubuntu-latest
